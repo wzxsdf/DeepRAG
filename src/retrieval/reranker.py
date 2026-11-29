@@ -63,15 +63,18 @@ async def rerank(query: str, docs: List[RetrievedDocument], top_n: int = 5) -> L
             log.warning("local_rerank 回退原序", error=type(e).__name__, msg=str(e))
             return docs[:top_n]
 
-    def _make_call(model: str):
+    def _make_call(model: str, target: List[RetrievedDocument], call_top_n: int):
+        """对target列表调用rerank端点(排序/自愈/refuser共用).
+        refuser必须显式传items=ranked — 候选池>top_n时两模型各自截top-N子集不同,
+        用完整docs会让refuser漏掉排序模型选中的chunk(实测静默降级12/86问, 20261129)."""
         url, headers = _rerank_url_and_headers()
 
         async def _call() -> List[RetrievedDocument]:
             payload = {
                 "model": model,
                 "query": query,
-                "documents": [d.content for d in docs],
-                "top_n": min(top_n, len(docs)),
+                "documents": [d.content for d in target],
+                "top_n": min(call_top_n, len(target)),
                 "return_documents": False,
             }
             async with httpx.AsyncClient(timeout=60) as c:
@@ -79,7 +82,7 @@ async def rerank(query: str, docs: List[RetrievedDocument], top_n: int = 5) -> L
             r.raise_for_status()
             ranked = []
             for item in r.json().get("results", []):
-                doc = docs[item["index"]]
+                doc = target[item["index"]]
                 doc.score = item["relevance_score"]
                 doc.retrieval_source = "rerank"
                 ranked.append(doc)
@@ -87,11 +90,11 @@ async def rerank(query: str, docs: List[RetrievedDocument], top_n: int = 5) -> L
         return _call
 
     async def _apply_refuser_scores(ranked: List[RetrievedDocument]) -> bool:
-        """双模型集成: refuser模型(bge)对同批top-N重打分并覆写score — 排序权留给排序模型,
+        """双模型集成: refuser模型(bge)对**排序结果全集**重打分并覆写score — 排序权留给排序模型,
         拒答门控回到bge分数分布(grade阈值0.30语义不变). 失败返回False(保留排序分, 降级为单模型).
         注意: 两个模型的排序可能不同, 必须按chunk_id映射覆写, 不能按位置zip."""
         try:
-            rescored = await _make_call(get_settings().rerank_refuser_model)()
+            rescored = await _make_call(get_settings().rerank_refuser_model, ranked, len(ranked))()
             if len(rescored) != len(ranked):
                 raise ValueError(f"refuser返回数不齐: {len(rescored)} vs {len(ranked)}")
             score_by_id = {d.chunk_id: d.score for d in rescored}
@@ -110,7 +113,7 @@ async def rerank(query: str, docs: List[RetrievedDocument], top_n: int = 5) -> L
             return False
 
     try:
-        ranked = await _make_call(_rerank_model())()
+        ranked = await _make_call(_rerank_model(), docs, top_n)()
         top1 = max((d.score for d in ranked), default=0.0)
         # ponytail: 触发线与grade阈值同线标定(可配rerank_selfheal_min) — 退化响应实测跨0~0.2分段
         # (20261127凌晨: 纯零重试后仍出现0.1x分段退化, 漏过旧触发线0.05, 致~10问被阈值误杀短路),
@@ -118,7 +121,7 @@ async def rerank(query: str, docs: List[RetrievedDocument], top_n: int = 5) -> L
         selfheal = _selfheal_min()
         if ranked and top1 < selfheal:
             log.warning("rerank_suspicious_low_retry", top1=round(top1, 4), n=len(ranked))
-            retry = await _make_call(_rerank_model())()
+            retry = await _make_call(_rerank_model(), docs, top_n)()
             retry_top1 = max((d.score for d in retry), default=0.0)
             if retry_top1 > top1:
                 ranked = retry
