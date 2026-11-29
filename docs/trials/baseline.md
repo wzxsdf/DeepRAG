@@ -32,6 +32,13 @@
 > **后续候选(roadmap)**: 双模型集成 — Qwen排序(检索增益) + bge分数做拒答门控(负样本近零分可靠),
 > 代价每问+1次rerank API(~2s); 本地ONNX后端已就绪(rerank_backend=local_onnx, 20对/752ms, 无漂移)。
 > 标定探针数据: scripts/calibrate_rerank.py + docs/trials/ 三模型分布见 baseline 同期记录。
+>
+> **⑤集成实测闭环(20261130, trial `20261130_000406`)**: Qwen排序+bge门控(覆盖bug修复后代码, refuser失败0次) —
+> 诚实降级 **18/18**(单飞破防被门控完全修复) + judge_answer **0.908**(v4史上最佳, 配对净+3);
+> 缺口24未能复现单飞的17(漏斗层排序增益真实0.880 vs 0.870, 但CRAG层per-question R@1被跨窗改写
+> 非确定性淹没, 单问噪声±3-5 — 改写缓存/多窗均值是去噪方向)。**定论: 保持默认关
+> (RERANK_ENSEMBLE_REFUSER=true可选开)** — 边缘judge增益不值得每问+1次API的常态成本, 高准确场景可选。
+> 教训入档: 候选池>top_n时refuser必须对排序结果全集打分(位置zip/完整docs两种实现都会漏覆盖, 有回归单测)。
 
 ---
 
