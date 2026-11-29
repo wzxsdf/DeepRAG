@@ -1,6 +1,7 @@
 # ponytail: W2 hybrid检索 - dense(BGE-M3) + sparse(Qdrant原生BM25) + 加权RRF(dense主导)
 
 import asyncio
+import os
 from typing import List
 
 from qdrant_client import QdrantClient
@@ -22,10 +23,15 @@ def _normalize_host(host: str) -> str:
 
 class QdrantWriter:
     def __init__(self, cfg: QdrantCfg | None = None, host: str = "http://localhost", port: int = 6333,
-                 api_key: str = "", collection_name: str = "chunks"):
+                 api_key: str = "", collection_name: str = "chunks", timeout: float | None = None):
         if cfg is not None:  # ponytail: cfg注入(阶段1), 旧kwargs向后兼容
             host, port, api_key = cfg.host, cfg.port, cfg.api_key
-        self.client = QdrantClient(url=f"{_normalize_host(host)}:{port}", api_key=api_key or None)
+        # ponytail: 超时可配(架构优化⑤期间实测: 自托管端点降级时5s默认太紧, 大操作全部ReadTimeout;
+        # 15s容忍慢端点完成流量, 真宕机仍快速失败)。env QDRANT_TIMEOUT覆写, 默认15s。
+        if timeout is None:
+            timeout = float(os.getenv("QDRANT_TIMEOUT", "15"))
+        self.client = QdrantClient(url=f"{_normalize_host(host)}:{port}", api_key=api_key or None,
+                                   timeout=timeout)
         self.collection_name = collection_name
 
     @staticmethod
