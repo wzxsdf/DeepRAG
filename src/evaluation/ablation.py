@@ -181,24 +181,27 @@ async def _judge_answer(question: str, answer: str, docs: list, reference: str,
                         history: list | None = None) -> dict | None:
     """P1② 独立judge: 异模型(purpose=judge→CHAT_JUDGE_MODEL)对照参考答案评分, 替代verifier自评(1.000无信息量).
     多轮问(golden v5)携带history消解指代 — judge与被评系统看同样上下文, 否则follow-up必评错.
+    失败重试1次(打磨项: judge失败率6-16%直接吃掉judge样本量, 重试几乎减半skip率).
     失败/解析错返回None(计skip, 不进judge均值). CHAT_JUDGE_MODEL空时purpose回退fast=自评口径, 报告应标注."""
-    try:
-        from src.core.llm import chat_json
-        from src.prompts import JUDGE_PROMPT
-        evidence = "\n\n".join(f"[{i+1}] {d.content}" for i, d in enumerate(docs))
-        if history:
-            hist_text = "\n".join(f"用户: {h.get('question', '')}\n助手: {h.get('answer', '')}"
-                                  for h in history)
-            question = f"对话历史(用于消解指代):\n{hist_text}\n\n当前问题: {question}"
-        res = await chat_json([{"role": "user", "content": JUDGE_PROMPT.format(
-            question=question, reference=reference, answer=answer, evidence=evidence)}],
-            purpose="judge")
-        if not isinstance(res, dict) or "error" in res:
-            return None
-        return res
-    except Exception as e:
-        log.warning("judge_call_failed", q=question[:24], error=type(e).__name__, msg=str(e))
-        return None
+    from src.core.llm import chat_json
+    from src.prompts import JUDGE_PROMPT
+    evidence = "\n\n".join(f"[{i+1}] {d.content}" for i, d in enumerate(docs))
+    if history:
+        hist_text = "\n".join(f"用户: {h.get('question', '')}\n助手: {h.get('answer', '')}"
+                              for h in history)
+        question = f"对话历史(用于消解指代):\n{hist_text}\n\n当前问题: {question}"
+    messages = [{"role": "user", "content": JUDGE_PROMPT.format(
+        question=question, reference=reference, answer=answer, evidence=evidence)}]
+    for attempt in (1, 2):
+        try:
+            res = await chat_json(messages, purpose="judge")
+            if isinstance(res, dict) and "error" not in res:
+                return res
+            log.warning("judge_parse_failed", q=question[:24], attempt=attempt)
+        except Exception as e:
+            log.warning("judge_call_failed", q=question[:24], attempt=attempt,
+                        error=type(e).__name__, msg=str(e))
+    return None
 
 
 def _load_ckpt_records(ckpt_path: str | None) -> list[dict[str, Any]]:

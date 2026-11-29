@@ -1,18 +1,21 @@
 # ponytail: BGE-Reranker精排, SiliconFlow /rerank (已验证可用); 失败回退原序不阻塞
 
-import os
 import httpx
 from typing import List
-from dotenv import load_dotenv
 
 from src.storage.protocol import RetrievedDocument
 from src.core.logging import log
 
-load_dotenv()
-
-_RERANK_URL = os.getenv("EMBEDDING_BASE_URL", "") + "/rerank"
-_RERANK_HEADERS = {"Authorization": f"Bearer {os.getenv('EMBEDDING_API_KEY', '')}"}
 DEFAULT_RETRIEVAL_CANDIDATES = 20
+
+
+def _rerank_url_and_headers() -> tuple[str, dict]:
+    """配置双轨收口(打磨项): URL/凭据经Settings读取(与全项目一致), 不再模块级getenv快照
+    — 进程内配置变更/测试替换env即时生效。"""
+    from src.core.config import get_settings
+    s = get_settings()
+    return s.embedding_base_url.rstrip("/") + "/rerank", \
+        {"Authorization": f"Bearer {s.embedding_api_key}"}
 
 
 def _rerank_model() -> str:
@@ -61,6 +64,8 @@ async def rerank(query: str, docs: List[RetrievedDocument], top_n: int = 5) -> L
             return docs[:top_n]
 
     def _make_call(model: str):
+        url, headers = _rerank_url_and_headers()
+
         async def _call() -> List[RetrievedDocument]:
             payload = {
                 "model": model,
@@ -70,7 +75,7 @@ async def rerank(query: str, docs: List[RetrievedDocument], top_n: int = 5) -> L
                 "return_documents": False,
             }
             async with httpx.AsyncClient(timeout=60) as c:
-                r = await c.post(_RERANK_URL, headers=_RERANK_HEADERS, json=payload)
+                r = await c.post(url, headers=headers, json=payload)
             r.raise_for_status()
             ranked = []
             for item in r.json().get("results", []):
