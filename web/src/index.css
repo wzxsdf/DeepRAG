@@ -34,3 +34,34 @@
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: hsl(var(--muted)); border-radius: 4px; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* 聊天气泡内的 Markdown(typography插件的chat定制覆盖): 紧凑排版 + 深色代码块 */
+.chat-prose {
+  --tw-prose-body: hsl(var(--foreground));
+  --tw-prose-headings: hsl(var(--foreground));
+  --tw-prose-links: hsl(var(--primary));
+  --tw-prose-code: hsl(var(--primary-foreground));
+  --tw-prose-pre-bg: hsl(222 47% 11%);
+  --tw-prose-pre-code: hsl(210 40% 96%);
+  --tw-prose-quotes: hsl(var(--accent-foreground));
+  --tw-prose-quote-borders: hsl(var(--primary));
+  --tw-prose-bullets: hsl(var(--primary));
+  --tw-prose-hr: hsl(var(--border));
+  --tw-prose-th-borders: hsl(var(--border));
+  --tw-prose-td-borders: hsl(var(--border));
+}
+.chat-prose :where(pre):not(:where([class~="not-prose"] *)) {
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+}
+.chat-prose :where(code):not(:where([class~="not-prose"] *))::before,
+.chat-prose :where(code):not(:where([class~="not-prose"] *))::after {
+  content: none;
+}
+.chat-prose :where(code):not(:where([class~="not-prose"] *)):not(pre code) {
+  background: hsl(var(--accent));
+  color: hsl(var(--accent-foreground));
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.25rem;
+  font-weight: 500;
+}

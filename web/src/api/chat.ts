@@ -29,9 +29,10 @@ export interface StepEvent {
 }
 export interface ThoughtEvent {
   tag: string
+  call_id?: string | null
   query?: string
   found?: number
-  snippets?: string[]
+  snippets?: { preview: string; score: number; source: string }[]
   name?: string
   args?: Record<string, unknown>
   result?: string

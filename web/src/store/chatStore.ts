@@ -3,6 +3,37 @@
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 
+// 检索片段(后端thought:tag=retrieval事件的snippets)
+export interface TraceSnippet {
+  preview: string;
+  score: number;
+  source: string;
+}
+
+// Agent执行轨迹条目(实时展示后端状态: 节点进度/检索明细/工具调用/规划)
+export interface TraceItem {
+  id: string;
+  kind: 'step' | 'tool' | 'plan' | 'plan_exec' | 'retrieval';
+  ts: number;
+  // step
+  node?: string;
+  title?: string;
+  detail?: string;
+  // tool_call
+  name?: string;
+  args?: Record<string, unknown>;
+  result?: string;
+  callId?: string;
+  // plan / plan_exec
+  steps?: { type: string; query?: string; city?: string; expression?: string }[];
+  stepType?: string;
+  arg?: string;
+  // retrieval
+  query?: string;
+  found?: number;
+  snippets?: TraceSnippet[];
+}
+
 // 消息类型
 export interface ChatMessage {
   id: string;
@@ -12,6 +43,12 @@ export interface ChatMessage {
   sources?: SourceInfo[];
   isStreaming?: boolean;
   error?: string;
+  trace?: TraceItem[];
+  // done事件回填的最终元数据
+  source?: string;      // kb_grounded/non_kb/tool/planned/fallback_unverified/refused
+  grounded?: boolean;
+  retryCount?: number;
+  citationCount?: number;
 }
 
 // 源码信息
@@ -53,7 +90,7 @@ interface ChatState {
 
   // Actions
   setCurrentInput: (input: string) => void;
-  addMessage: (message: Omit<ChatMessage, 'id'>) => string;
+  addMessage: (message: Omit<ChatMessage, 'id' | 'timestamp'>) => string;
   updateMessage: (id: string, updates: Partial<ChatMessage>) => void;
   removeMessage: (id: string) => void;
   clearMessages: () => void;
@@ -63,11 +100,11 @@ interface ChatState {
   setError: (error: string | null) => void;
 
   setCurrentSession: (sessionId: string | null) => void;
-  createSession: () => string;
+  newChat: () => void;
+  appendToMessage: (id: string, text: string) => void;
+  appendTrace: (messageId: string, item: Omit<TraceItem, 'id' | 'ts'>) => void;
+  patchRunningTool: (messageId: string, callId: string | undefined, name: string, result: string) => void;
   loadSessions: () => Promise<void>;
-
-  // SSE相关
-  startStreaming: (question: string, sessionId: string) => AsyncGenerator<string, void, void>;
 
   // 重置
   reset: () => void;
@@ -97,9 +134,9 @@ export const useChatStore = create<ChatState>()(
         const id = `msg-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
         const newMessage: ChatMessage = {
           id,
-          timestamp: new Date(),
           isStreaming: message.role === 'assistant',
-          ...message
+          ...message,
+          timestamp: new Date()
         };
 
         set((state) => ({
@@ -150,160 +187,71 @@ export const useChatStore = create<ChatState>()(
         set({ currentSessionId: sessionId });
       },
 
-      // 创建新会话
-      createSession: () => {
-        const sessionId = `session-${Date.now()}`;
-        const newSession: ConversationSession = {
-          id: sessionId,
-          title: '新对话',
-          createdAt: new Date(),
-          lastActivity: new Date(),
-          messageCount: 0
-        };
-
-        set((state) => ({
-          sessions: [newSession, ...state.sessions],
-          currentSessionId: sessionId,
-          messages: []
-        }));
-
-        return sessionId;
+      // 开启新对话(清空消息; conversation_id留空, 首条消息后由后端done事件返回真实id)
+      newChat: () => {
+        set({ messages: [], currentSessionId: null, error: null });
       },
 
-      // 加载会话列表
+      // 追加token到指定消息(流式生成)
+      appendToMessage: (id, text) => {
+        set((state) => ({
+          messages: state.messages.map(msg =>
+            msg.id === id ? { ...msg, content: (msg.content || '') + text } : msg
+          )
+        }));
+      },
+
+      // 追加执行轨迹条目(Agent节点进度/检索/工具/规划)
+      appendTrace: (messageId, item) => {
+        set((state) => ({
+          messages: state.messages.map(msg =>
+            msg.id === messageId
+              ? { ...msg, trace: [...(msg.trace || []), { ...item, id: `tr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, ts: Date.now() }] }
+              : msg
+          )
+        }));
+      },
+
+      // 工具执行完成: 按 callId(优先)或同名回填结果到running条目
+      patchRunningTool: (messageId, callId, name, result) => {
+        set((state) => ({
+          messages: state.messages.map(msg => {
+            if (msg.id !== messageId) return msg;
+            const trace = (msg.trace || []).map(it => {
+              const match = callId
+                ? it.kind === 'tool' && it.callId === callId
+                : it.kind === 'tool' && it.name === name && it.result === '(执行中)';
+              return match ? { ...it, result, callId: it.callId ?? callId } : it;
+            });
+            return { ...msg, trace };
+          })
+        }));
+      },
+
+      // 加载会话列表(后端契约: GET /api/v1/conversations → [{id,title,messages,updated_at}], 需Bearer)
       loadSessions: async () => {
         try {
-          const response = await fetch('/api/v1/sessions', {
-            method: 'GET',
+          const token = localStorage.getItem('token');
+          const response = await fetch('/api/v1/conversations', {
             headers: {
               'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {})
             }
           });
 
           if (response.ok) {
             const data = await response.json();
-            set({ sessions: data.sessions || [] });
+            const sessions: ConversationSession[] = (Array.isArray(data) ? data : []).map((c: any) => ({
+              id: c.id,
+              title: c.title || '新对话',
+              createdAt: new Date(c.updated_at),
+              lastActivity: new Date(c.updated_at),
+              messageCount: c.messages ?? 0
+            }));
+            set({ sessions });
           }
         } catch (error) {
           console.error('加载会话列表失败:', error);
-        }
-      },
-
-      // SSE流式请求
-      startStreaming: async function* (question: string, sessionId: string) {
-        const store = get();
-        store.setLoading(true);
-        store.setStreaming(true);
-        store.setError(null);
-
-        // 添加用户消息
-        const userMessageId = store.addMessage({
-          role: 'user',
-          content: question
-        });
-
-        // 准备助手消息
-        const assistantMessageId = store.addMessage({
-          role: 'assistant',
-          content: '',
-          sources: []
-        });
-
-        try {
-          const response = await fetch('/api/v1/query/stream', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              question,
-              conversation_id: sessionId,
-              stream: true
-            })
-          });
-
-          if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-          }
-
-          const reader = response.body?.getReader();
-          if (!reader) {
-            throw new Error('Response body is null');
-          }
-
-          const decoder = new TextDecoder();
-          let buffer = '';
-
-          while (true) {
-            const { done, value } = await reader.read();
-
-            if (done) break;
-
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split('\n');
-            buffer = lines.pop() || '';
-
-            for (const line of lines) {
-              if (line.startsWith('data: ')) {
-                try {
-                  const data = JSON.parse(line.slice(6));
-
-                  switch (data.type) {
-                    case 'token':
-                      // Token级别更新
-                      store.updateMessage(assistantMessageId, {
-                        content: (store.messages.find(m => m.id === assistantMessageId)?.content || '') + data.content
-                      });
-                      yield data.content;
-                      break;
-
-                    case 'source':
-                      // 源码信息
-                      store.updateMessage(assistantMessageId, {
-                        sources: [...(store.messages.find(m => m.id === assistantMessageId)?.sources || []), data.source]
-                      });
-                      break;
-
-                    case 'thought':
-                      // 思考过程（可选显示）
-                      console.log('思考过程:', data.content);
-                      break;
-
-                    case 'complete':
-                      // 完成标志
-                      store.updateMessage(assistantMessageId, {
-                        isStreaming: false
-                      });
-                      break;
-
-                    case 'error':
-                      // 错误信息
-                      store.updateMessage(assistantMessageId, {
-                        error: data.content,
-                        isStreaming: false
-                      });
-                      store.setError(data.content);
-                      break;
-
-                    default:
-                      console.log('未知消息类型:', data);
-                  }
-                } catch (parseError) {
-                  console.error('解析SSE数据失败:', parseError);
-                }
-              }
-            }
-          }
-        } catch (error) {
-          const errorMessage = error instanceof Error ? error.message : '网络请求失败';
-          store.setError(errorMessage);
-          store.updateMessage(assistantMessageId, {
-            error: errorMessage,
-            isStreaming: false
-          });
-        } finally {
-          store.setLoading(false);
-          store.setStreaming(false);
         }
       },
 
