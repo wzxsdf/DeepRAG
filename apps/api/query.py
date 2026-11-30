@@ -100,6 +100,9 @@ def _step_detail(node: str, update: dict) -> dict:
         intent_cn = {"chitchat": "闲聊/能力"}.get(it, "")
         detail = f"模式: {m}" + (f"，{intent_cn}直达" if intent_cn else "")
         return {"title": "入口分发", "detail": detail}
+    if node == "pre_rewrite":
+        q = (update.get("query") or "")[:50]
+        return {"title": "查询预处理", "detail": f"预改写: {q}" if q else "查询无需改写, 直通"}
     if node == "retrieve":
         n = len(update.get("documents") or [])
         return {"title": "混合检索", "detail": f"检索到 {n} 条证据"}
@@ -222,9 +225,11 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
                 tag = data.get("tag") if isinstance(data, dict) else None
                 yield {"event": "token" if tag == "token" else "thought", "data": json.dumps(data, ensure_ascii=False)}
             elif mode == "updates":
-                for node, update in data.items():
-                    state_acc.update(update)  # 最终state累积(替代aget_state)
-                    yield {"event": "step", "data": json.dumps({"node": node, **_step_detail(node, update)}, ensure_ascii=False)}
+                for node, update in (data or {}).items():
+                    # ponytail: 返回空dict的节点(如pre_rewrite直通)在updates流里是None — update(None)会崩
+                    if update:
+                        state_acc.update(update)  # 最终state累积(替代aget_state)
+                    yield {"event": "step", "data": json.dumps({"node": node, **_step_detail(node, update or {})}, ensure_ascii=False)}
         values = state_acc
         await _persist(mysql, conv_id, user_id, req.question, values.get("generation", ""))
         docs = values.get("documents", [])

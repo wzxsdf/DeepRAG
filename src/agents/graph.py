@@ -203,7 +203,21 @@ def _retrieve_node(retriever):
             RetrievalFilter(tenant_id=tenant, kb_ids=kb_ids),
             top_k=DEFAULT_RETRIEVAL_CANDIDATES,
         )
-        return {"documents": await rerank(state["query"], docs, top_n=5)}
+        reranked = await rerank(state["query"], docs, top_n=5)
+        # 前端"思考过程"面板: 推送检索明细(query+命中片段+分数, rerank后的最终结果)
+        from langgraph.config import get_stream_writer
+        try:
+            writer = get_stream_writer()
+        except Exception:
+            writer = None
+        if writer:
+            try:
+                writer({"tag": "retrieval", "query": state["query"], "found": len(reranked),
+                        "snippets": [{"preview": d.content[:120], "score": round(d.score, 3),
+                                      "source": d.retrieval_source or ""} for d in reranked[:5]]})
+            except Exception:
+                pass
+        return {"documents": reranked}
     return _retrieve
 
 

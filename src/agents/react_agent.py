@@ -56,7 +56,7 @@ async def run_react_agent(retriever, question: str, tenant_id: str = "default",
                         for tc in tcs:
                             if writer:
                                 try:
-                                    writer({"tag": "tool_call", "name": tc.get("name"),
+                                    writer({"tag": "tool_call", "call_id": tc.get("id"), "name": tc.get("name"),
                                             "args": tc.get("args", {}), "result": "(执行中)"})
                                 except Exception:
                                     pass
@@ -67,7 +67,8 @@ async def run_react_agent(retriever, question: str, tenant_id: str = "default",
                         used_tool = True
                         if writer:
                             try:
-                                writer({"tag": "tool_call", "name": getattr(m, "name", "tool"),
+                                writer({"tag": "tool_call", "call_id": getattr(m, "tool_call_id", None),
+                                        "name": getattr(m, "name", "tool"),
                                         "args": {}, "result": str(m.content)[:300]})
                             except Exception:
                                 pass
