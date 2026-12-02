@@ -398,7 +398,7 @@ export default function KnowledgeBase() {
               className="bg-card rounded-xl shadow-xl w-full max-w-sm p-5" onClick={(e) => e.stopPropagation()}>
               <div className="font-semibold mb-3 flex items-center gap-2"><Pencil className="h-4 w-4" /> 重命名知识库</div>
               <Input value={renameInput} onChange={(e) => setRenameInput(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && doRename()} autoFocus />
+                onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && doRename()} autoFocus />
               <div className="flex gap-2 mt-4 justify-end">
                 <Button variant="ghost" size="sm" onClick={() => setRenamingKb(null)}>取消</Button>
                 <Button variant="gradient" size="sm" onClick={doRename} disabled={!renameInput.trim() || renameInput === renamingKb.name}>保存</Button>

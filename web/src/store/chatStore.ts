@@ -2,6 +2,7 @@
 
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
+import { chatApi, type Citation } from '@/api/chat';
 
 // 检索片段(后端thought:tag=retrieval事件的snippets)
 export interface TraceSnippet {
@@ -49,6 +50,7 @@ export interface ChatMessage {
   grounded?: boolean;
   retryCount?: number;
   citationCount?: number;
+  citations?: Citation[]; // 引用溯源(chunk_id/document_id/page/preview/score)
 }
 
 // 源码信息
@@ -105,6 +107,8 @@ interface ChatState {
   appendTrace: (messageId: string, item: Omit<TraceItem, 'id' | 'ts'>) => void;
   patchRunningTool: (messageId: string, callId: string | undefined, name: string, result: string) => void;
   loadSessions: () => Promise<void>;
+  loadConversation: (id: string) => Promise<boolean>; // 切换历史会话(拉消息回填), 失败返回false
+  removeSession: (id: string) => Promise<boolean>;    // 删除会话(后端+列表), 删当前会话则清空聊天区
 
   // 重置
   reset: () => void;
@@ -182,13 +186,16 @@ export const useChatStore = create<ChatState>()(
         set({ error });
       },
 
-      // 设置当前会话
+      // 设置当前会话(localStorage持久化, 刷新后由ChatInterface恢复)
       setCurrentSession: (sessionId) => {
         set({ currentSessionId: sessionId });
+        if (sessionId) localStorage.setItem('chat-current-session', sessionId);
+        else localStorage.removeItem('chat-current-session');
       },
 
       // 开启新对话(清空消息; conversation_id留空, 首条消息后由后端done事件返回真实id)
       newChat: () => {
+        localStorage.removeItem('chat-current-session');
         set({ messages: [], currentSessionId: null, error: null });
       },
 
@@ -253,6 +260,43 @@ export const useChatStore = create<ChatState>()(
         } catch (error) {
           console.error('加载会话列表失败:', error);
         }
+      },
+
+      // 加载某会话历史消息回填聊天区(后端契约: GET /conversations/{id}/messages → [{role,content,created_at}])
+      loadConversation: async (id) => {
+        try {
+          const msgs = await chatApi.messages(id);
+          const messages: ChatMessage[] = msgs.map((m, i) => ({
+            id: `hist-${id}-${i}`,
+            role: m.role === 'user' ? 'user' : 'assistant',
+            content: m.content,
+            timestamp: new Date(m.created_at),
+            sources: []
+          }));
+          set({ messages, currentSessionId: id, error: null });
+          localStorage.setItem('chat-current-session', id);
+          return true;
+        } catch (error) {
+          console.error('加载会话消息失败:', error);
+          return false;
+        }
+      },
+
+      // 删除会话(后端按归属删消息 + 本地列表移除); 删的是当前会话则清空聊天区
+      removeSession: async (id) => {
+        try {
+          await chatApi.removeConversation(id);
+        } catch (error) {
+          console.error('删除会话失败:', error);
+          return false;
+        }
+        const wasCurrent = get().currentSessionId === id;
+        set((state) => ({
+          sessions: state.sessions.filter((s) => s.id !== id),
+          ...(wasCurrent ? { messages: [], currentSessionId: null } : {})
+        }));
+        if (wasCurrent) localStorage.removeItem('chat-current-session');
+        return true;
       },
 
       // 重置状态

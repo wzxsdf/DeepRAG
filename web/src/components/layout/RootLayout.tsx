@@ -1,8 +1,11 @@
 import { NavLink, Outlet, useLocation } from "react-router-dom"
+import { useEffect } from "react"
 import { motion, AnimatePresence } from "framer-motion"
 import { MessageSquare, FolderOpen, Activity, LogOut, Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useAuthStore } from "@/store/authStore"
+import { useChatStore } from "@/store/chatStore"
+import { SidebarSessions } from "@/components/layout/SidebarSessions"
 import { cn } from "@/lib/utils"
 
 const nav = [
@@ -14,7 +17,13 @@ const nav = [
 export function RootLayout() {
   const user = useAuthStore((s) => s.user)
   const logout = useAuthStore((s) => s.logout)
+  const loadSessions = useChatStore((s) => s.loadSessions)
   const location = useLocation()
+
+  // 会话列表全局拉取(聊天页发送后也会刷新列表)
+  useEffect(() => {
+    loadSessions()
+  }, [loadSessions])
 
   return (
     <div className="flex h-screen overflow-hidden bg-background">
@@ -28,7 +37,7 @@ export function RootLayout() {
             <div className="text-xs text-muted-foreground">Agentic RAG</div>
           </div>
         </div>
-        <nav className="flex-1 p-3 space-y-1">
+        <nav className="p-3 pb-1 space-y-1">
           {nav.map((n) => (
             <NavLink
               key={n.to}
@@ -44,6 +53,8 @@ export function RootLayout() {
             </NavLink>
           ))}
         </nav>
+        {/* 历史会话区: 占据剩余高度, 列表内部滚动 */}
+        <SidebarSessions />
         <div className="p-3 border-t">
           <div className="px-3 py-1.5 mb-1 text-xs text-muted-foreground truncate">{user?.email}</div>
           <Button

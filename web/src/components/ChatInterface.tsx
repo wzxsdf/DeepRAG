@@ -5,107 +5,73 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { useChatStore, type ChatMessage, type TraceItem } from '@/store/chatStore';
 import { useAuthStore } from '@/store/authStore';
-import { streamQuery } from '@/api/chat';
+import { streamQuery, type Citation } from '@/api/chat';
+import { docApi } from '@/api/documents';
+import { kbApi, type KbItem } from '@/api/kb';
 import {
   Bot, User, Sparkles, Plus, Send, Loader2, AlertCircle, Copy, Check,
-  Wrench, BookOpen, Compass, Zap, Library
+  Wrench, BookOpen, Compass, Zap, Library, Square, FileText, ChevronDown
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ThinkingTrace } from '@/components/ThinkingTrace';
 import { cn } from '@/lib/utils';
+import { toast } from 'sonner';
 import ReactMarkdown from 'react-markdown';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
 import rehypeHighlight from 'rehype-highlight';
-import rehypeRaw from 'rehype-raw';
 
-// 源码显示组件
-interface SourceDisplayProps {
-  sources: Array<{
-    id: string;
-    content: string;
-    score?: number;
-    metadata?: Record<string, any>;
-  }>;
-  onSourceClick?: (source: any) => void;
-}
+// 引用溯源卡片(done.citations: chunk片段预览+分数, 可跳原文PDF)
+function CitationChips({ citations }: { citations: Citation[] }) {
+  const [loadingId, setLoadingId] = useState<string | null>(null);
+  if (!citations?.length) return null;
 
-export function SourceDisplay({ sources, onSourceClick }: SourceDisplayProps) {
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  if (!sources || sources.length === 0) return null;
-
-  const handleCopy = async (text: string, id: string) => {
+  const openSource = async (c: Citation) => {
+    setLoadingId(c.chunk_id);
     try {
-      await navigator.clipboard.writeText(text);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId(null), 2000);
-    } catch (error) {
-      console.error('复制失败:', error);
+      const { url } = await docApi.preview(c.document_id);
+      window.open(url, '_blank', 'noopener');
+    } catch {
+      toast.error('原文预览获取失败（文档可能已删除或无权访问）');
     }
+    setLoadingId(null);
   };
 
   return (
-    <div className="mt-4 p-4 bg-muted/50 rounded-lg border border-border">
-      <div className="flex items-center justify-between mb-3">
-        <h4 className="text-sm font-semibold text-foreground">📚 参考资料</h4>
-        <span className="text-xs text-muted-foreground">{sources.length} 个来源</span>
-      </div>
-
-      <div className="space-y-2">
-        {sources.map((source, index) => (
-          <div
-            key={source.id}
-            className="p-3 bg-card rounded border border-border hover:border-primary/40 transition-colors cursor-pointer"
-            onClick={() => onSourceClick?.(source)}
-          >
-            <div className="flex items-start justify-between">
-              <div className="flex-1">
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="text-xs font-mono text-muted-foreground">#{index + 1}</span>
-                  {source.score && (
-                    <span className="text-xs text-primary">
-                      相关度: {(source.score * 100).toFixed(1)}%
-                    </span>
-                  )}
-                </div>
-                <p className="text-sm text-foreground/80 line-clamp-2">
-                  {source.content.length > 150
-                    ? source.content.substring(0, 150) + '...'
-                    : source.content}
-                </p>
-                {source.metadata && (
-                  <div className="mt-2 flex gap-2">
-                    {source.metadata.domain && (
-                      <span className="text-xs bg-accent text-accent-foreground px-2 py-0.5 rounded">
-                        {source.metadata.domain}
-                      </span>
-                    )}
-                    {source.metadata.source && (
-                      <span className="text-xs bg-violet-500/10 text-violet-600 px-2 py-0.5 rounded">
-                        {source.metadata.source}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-              <button
-                onClick={() => handleCopy(source.content, source.id)}
-                className="ml-2 p-1.5 hover:bg-accent rounded transition-colors"
-                title="复制内容"
-              >
-                {copiedId === source.id ? (
-                  <Check className="w-4 h-4 text-emerald-600" />
-                ) : (
-                  <Copy className="w-4 h-4 text-muted-foreground" />
-                )}
-              </button>
-            </div>
+    <div className="mt-3 space-y-1.5 border-t border-border/60 pt-2.5">
+      <div className="text-xs font-medium text-muted-foreground">引用来源 · {citations.length}</div>
+      {citations.map((c, i) => (
+        <div
+          key={c.chunk_id + i}
+          className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 transition-colors hover:border-primary/40"
+        >
+          <div className="flex items-center gap-2">
+            <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] text-primary">[{i + 1}]</span>
+            {typeof c.score === 'number' && c.score > 0 && (
+              <span className="font-mono text-[10px] text-muted-foreground">{c.score.toFixed(3)}</span>
+            )}
+            {c.page > 0 && <span className="text-[10px] text-muted-foreground">第 {c.page} 页</span>}
+            <button
+              onClick={() => openSource(c)}
+              disabled={loadingId === c.chunk_id}
+              className="ml-auto flex items-center gap-1 text-[10px] text-primary transition-colors hover:underline disabled:opacity-50"
+              title="打开原文PDF预览"
+            >
+              {loadingId === c.chunk_id ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <FileText className="h-3 w-3" />
+              )}
+              查看原文
+            </button>
           </div>
-        ))}
-      </div>
+          {c.preview && (
+            <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-foreground/70">{c.preview}</p>
+          )}
+        </div>
+      ))}
     </div>
   );
 }
@@ -130,7 +96,7 @@ export function MarkdownRenderer({ content, className = '' }: MarkdownRendererPr
     <div className={`chat-prose prose prose-sm max-w-none ${className}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkBreaks]}
-        rehypePlugins={[rehypeHighlight, rehypeRaw]}
+        rehypePlugins={[rehypeHighlight]}
         components={{
           code({ className, children, ...props }: any) {
             const match = /language-(\w+)/.exec(className || '');
@@ -253,8 +219,8 @@ function AssistantBubble({ message }: { message: ChatMessage }) {
               <span>{message.error}</span>
             </div>
           )}
-          {message.sources && message.sources.length > 0 && (
-            <SourceDisplay sources={message.sources} />
+          {message.citations && message.citations.length > 0 && (
+            <CitationChips citations={message.citations} />
           )}
           {!message.isStreaming && (sourceMeta || (message.retryCount ?? 0) > 0 || (message.citationCount ?? 0) > 0) && (
             <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2.5">
@@ -351,16 +317,27 @@ export function ChatInterface() {
     setError,
     setCurrentSession,
     newChat,
-    loadSessions
+    loadSessions,
+    loadConversation
   } = useChatStore();
 
   const [mode, setMode] = useState<ChatMode>(
     () => (localStorage.getItem('chat-mode') as ChatMode) || 'quick'
   );
+  // kb_ids 知识库范围选择(空=全部可见库, localStorage持久化)
+  const [kbList, setKbList] = useState<KbItem[]>([]);
+  const [selectedKbIds, setSelectedKbIds] = useState<string[]>(
+    () => {
+      try { return JSON.parse(localStorage.getItem('chat-kb-ids') || '[]'); }
+      catch { return []; }
+    }
+  );
+  const [kbOpen, setKbOpen] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const isNearBottomRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null); // 停止生成
 
   // 切换模式并持久化
   const changeMode = (m: ChatMode) => {
@@ -368,10 +345,37 @@ export function ChatInterface() {
     localStorage.setItem('chat-mode', m);
   };
 
-  // 加载会话列表
+  // 切换勾选的知识库并持久化
+  const toggleKb = (id: string) => {
+    setSelectedKbIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((k) => k !== id) : [...prev, id];
+      localStorage.setItem('chat-kb-ids', JSON.stringify(next));
+      return next;
+    });
+  };
+  const clearKbSelection = () => {
+    setSelectedKbIds([]);
+    localStorage.setItem('chat-kb-ids', '[]');
+  };
+
+  // 恢复上次会话(刷新不丢当前对话); 会话列表由RootLayout全局拉取
   useEffect(() => {
-    loadSessions();
-  }, [loadSessions]);
+    const saved = localStorage.getItem('chat-current-session');
+    if (saved && useChatStore.getState().messages.length === 0) loadConversation(saved);
+  }, [loadConversation]);
+
+  useEffect(() => {
+    kbApi.list()
+      .then((list) => {
+        setKbList(list);
+        setSelectedKbIds((prev) => {
+          const valid = prev.filter((id) => list.some((kb) => kb.id === id));
+          if (valid.length !== prev.length) localStorage.setItem('chat-kb-ids', JSON.stringify(valid));
+          return valid;
+        });
+      })
+      .catch(() => { /* 知识库列表拉取失败: 选择器显示空态 */ });
+  }, []);
 
   // 滚动位置跟踪: 用户上翻离开底部时不自动跟随
   const handleScroll = useCallback(() => {
@@ -403,11 +407,21 @@ export function ChatInterface() {
     isNearBottomRef.current = true; // 用户主动发送, 恢复滚动跟随
 
     addMessage({ role: 'user', content: question });
-    const assistantId = addMessage({ role: 'assistant', content: '', sources: [] });
+    const assistantId = addMessage({ role: 'assistant', content: '' });
+
+    // 停止生成: AbortController, 点停止按钮abort(SSE读取中断→AbortError)
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     try {
       const done = await streamQuery(
-        { question, conversation_id: currentSessionId || undefined, mode },
+        {
+          question,
+          conversation_id: currentSessionId || undefined,
+          mode,
+          // 仅知识库模式携带勾选范围(空=全部可见库, 后端逐个校验可见性)
+          ...(mode === 'kb' && selectedKbIds.length > 0 ? { kb_ids: selectedKbIds } : {})
+        },
         (s) =>
           appendTrace(assistantId, { kind: 'step', node: s.node, title: s.title, detail: s.detail }),
         (t) => {
@@ -420,7 +434,8 @@ export function ChatInterface() {
             appendTrace(assistantId, item);
           }
         },
-        (tok) => appendToMessage(assistantId, tok)
+        (tok) => appendToMessage(assistantId, tok),
+        controller.signal
       );
       updateMessage(assistantId, {
         content: done.answer,
@@ -429,11 +444,21 @@ export function ChatInterface() {
         grounded: done.grounded,
         retryCount: done.retry_count,
         citationCount: done.citations?.length ?? 0,
+        citations: done.citations,
       });
       // 后端done事件返回真实conversation_id, 后续消息携带它以保持多轮上下文
       setCurrentSession(done.conversation_id);
       loadSessions();
-    } catch (err) {
+    } catch (err: unknown) {
+      // 用户主动停止: 保留已生成的部分内容, 不算错误
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        const partial = useChatStore.getState().messages.find((m) => m.id === assistantId);
+        updateMessage(assistantId, {
+          isStreaming: false,
+          ...(partial && !partial.content ? { error: '已停止生成' } : {}),
+        });
+        return;
+      }
       const raw = err instanceof Error ? err.message : '';
       // 401: token失效 → 登出并回到登录页(ProtectedRoute自动接管)
       if (raw.includes('401')) {
@@ -444,13 +469,20 @@ export function ChatInterface() {
       updateMessage(assistantId, { error: msg, isStreaming: false });
       setError(msg);
     } finally {
+      abortRef.current = null;
       setLoading(false);
       setStreaming(false);
     }
   };
 
-  // 处理键盘事件
+  // 停止生成
+  const handleStop = () => {
+    abortRef.current?.abort();
+  };
+
+  // 处理键盘事件(中文输入法选词回车不发送: isComposing守卫)
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSendMessage();
@@ -617,6 +649,67 @@ export function ChatInterface() {
                   </span>
                 </div>
               ))}
+              {/* kb模式: 知识库范围选择(勾选限定检索范围, 不选=检索全部可见库) */}
+              {mode === 'kb' && (
+                <div className="relative ml-1">
+                  <button
+                    onClick={() => setKbOpen((v) => !v)}
+                    className="flex items-center gap-1.5 rounded-full border border-border/70 px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+                    title="限定检索的知识库范围"
+                  >
+                    <Library className="h-3.5 w-3.5 text-indigo-500" />
+                    {selectedKbIds.length === 0
+                      ? `全部知识库 (${kbList.length})`
+                      : `已选 ${selectedKbIds.length} 个知识库`}
+                    <ChevronDown className={cn('h-3 w-3 transition-transform', kbOpen && 'rotate-180')} />
+                  </button>
+                  {kbOpen && (
+                    <>
+                      <div className="fixed inset-0 z-10" onClick={() => setKbOpen(false)} />
+                      <div className="absolute bottom-full left-0 z-20 mb-2 w-72 rounded-xl border border-border bg-card p-2 shadow-xl">
+                        <div className="px-2 pb-1.5 pt-1 text-[10px] text-muted-foreground">
+                          勾选限定检索范围，不选则检索全部可见知识库
+                        </div>
+                        {kbList.length === 0 ? (
+                          <div className="px-2 py-3 text-center text-xs text-muted-foreground">暂无可见知识库</div>
+                        ) : (
+                          <div className="max-h-56 space-y-0.5 overflow-y-auto">
+                            {kbList.map((kb) => {
+                              const checked = selectedKbIds.includes(kb.id);
+                              return (
+                                <button
+                                  key={kb.id}
+                                  onClick={() => toggleKb(kb.id)}
+                                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-accent"
+                                >
+                                  <span
+                                    className={cn(
+                                      'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border',
+                                      checked ? 'border-primary bg-primary' : 'border-border'
+                                    )}
+                                  >
+                                    {checked && <Check className="h-2.5 w-2.5 text-white" />}
+                                  </span>
+                                  <span className="min-w-0 flex-1 truncate text-xs text-foreground/85">{kb.name}</span>
+                                  <span className="shrink-0 text-[10px] text-muted-foreground">{kb.doc_count} 文档</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {selectedKbIds.length > 0 && (
+                          <button
+                            onClick={clearKbSelection}
+                            className="mt-1 w-full rounded-lg px-2 py-1.5 text-center text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          >
+                            清空选择（检索全部）
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
             <div className="flex items-end gap-3 rounded-2xl border border-border bg-card p-3 shadow-sm transition-all focus-within:border-primary/40 focus-within:ring-2 focus-within:ring-primary/20">
               <textarea
@@ -624,25 +717,33 @@ export function ChatInterface() {
                 value={currentInput}
                 onChange={(e) => setCurrentInput(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="输入您的问题..."
+                placeholder={isStreaming ? '生成中… 可点击右侧按钮停止' : '输入您的问题...'}
                 className="max-h-[200px] min-h-[44px] flex-1 resize-none bg-transparent p-2 text-sm placeholder:text-muted-foreground/70 focus:outline-none"
-                disabled={isLoading || isStreaming}
                 rows={1}
               />
-              <Button
-                onClick={handleSendMessage}
-                disabled={!currentInput.trim() || isLoading || isStreaming}
-                variant="gradient"
-                size="icon"
-                className="h-11 w-11 shrink-0 rounded-xl"
-                title="发送"
-              >
-                {isLoading || isStreaming ? (
-                  <Loader2 className="h-5 w-5 animate-spin" />
-                ) : (
+              {isLoading || isStreaming ? (
+                // 流式期间: 发送按钮变停止按钮(中断SSE, 保留已生成内容)
+                <Button
+                  onClick={handleStop}
+                  variant="outline"
+                  size="icon"
+                  className="h-11 w-11 shrink-0 rounded-xl border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  title="停止生成"
+                >
+                  <Square className="h-4 w-4 fill-current" />
+                </Button>
+              ) : (
+                <Button
+                  onClick={handleSendMessage}
+                  disabled={!currentInput.trim()}
+                  variant="gradient"
+                  size="icon"
+                  className="h-11 w-11 shrink-0 rounded-xl"
+                  title="发送"
+                >
                   <Send className="h-5 w-5" />
-                )}
-              </Button>
+                </Button>
+              )}
             </div>
 
             {/* 提示文本 */}
