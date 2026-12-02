@@ -7,8 +7,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
-async def _update_status(version_id, version_status, job_status=None, error=None):
-    """更新 document_versions + indexing_jobs 状态(经Repository)."""
+async def _update_status(version_id, version_status, job_status=None, error=None, job_stage=None):
+    """更新 document_versions + indexing_jobs 状态(经Repository). job_stage随版本阶段推进(修复stage永停PARSING)."""
     from src.storage.mysql import MySQLStore
     from src.storage.repositories import DocumentVersionRepository, IndexingJobRepository
     mysql = MySQLStore(host=os.getenv("MYSQL_HOST"), port=int(os.getenv("MYSQL_PORT")),
@@ -18,7 +18,7 @@ async def _update_status(version_id, version_status, job_status=None, error=None
     try:
         await DocumentVersionRepository(mysql).update_status(version_id, version_status)
         if job_status:
-            await IndexingJobRepository(mysql).update_by_version(version_id, job_status, error)
+            await IndexingJobRepository(mysql).update_by_version(version_id, job_status, error, stage=job_stage)
     finally:
         await mysql.close()
 
@@ -27,11 +27,11 @@ async def ingest_document(version_id: str, oss_key: str, kb_id: str = "default",
     """完整入库并在成功后原子激活版本、失效租户查询缓存."""
     from apps.worker.ingestion_core import parse_document_from_oss, index_chunks_to_qdrant
     try:
-        await _update_status(version_id, "PARSING", "RUNNING")
+        await _update_status(version_id, "PARSING", "RUNNING", job_stage="PARSING")
         parsed = await parse_document_from_oss(version_id, oss_key)
-        await _update_status(version_id, "INDEXING", "RUNNING")
+        await _update_status(version_id, "INDEXING", "RUNNING", job_stage="INDEXING")
         await index_chunks_to_qdrant(version_id, parsed["parsed_key"], kb_id=kb_id, document_id=document_id)
-        await _update_status(version_id, "INDEXED", "RUNNING")
+        await _update_status(version_id, "INDEXED", "RUNNING", job_stage="INDEXED")
         from src.storage.mysql import MySQLStore
         from src.storage.repositories import DocumentRepository
         from src.cache import get_hybrid_cache
@@ -46,6 +46,6 @@ async def ingest_document(version_id: str, oss_key: str, kb_id: str = "default",
         finally:
             await mysql.close()
         await get_hybrid_cache().invalidate_scope(tenant_id)
-        await _update_status(version_id, "INDEXED", "SUCCESS")
+        await _update_status(version_id, "INDEXED", "SUCCESS", job_stage="READY")
     except Exception as e:
-        await _update_status(version_id, "FAILED", "FAILED", str(e)[:500])
+        await _update_status(version_id, "FAILED", "FAILED", str(e)[:500], job_stage="FAILED")

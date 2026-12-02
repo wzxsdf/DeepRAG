@@ -23,9 +23,13 @@ def _normalize_host(host: str) -> str:
 
 class QdrantWriter:
     def __init__(self, cfg: QdrantCfg | None = None, host: str = "http://localhost", port: int = 6333,
-                 api_key: str = "", collection_name: str = "chunks", timeout: float | None = None):
+                 api_key: str = "", collection_name: str | None = None, timeout: float | None = None):
         if cfg is not None:  # ponytail: cfg注入(阶段1), 旧kwargs向后兼容
             host, port, api_key = cfg.host, cfg.port, cfg.api_key
+        # ponytail: collection贯通 — cfg.collection_name(env QDRANT_COLLECTION_NAME)生效;
+        # 显式kwargs(eval隔离集合create_eval_writer)优先; 什么都没给落默认"chunks"(历史生产集合)
+        if collection_name is None:
+            collection_name = (cfg.collection_name if cfg is not None and cfg.collection_name else "") or "chunks"
         # ponytail: 超时可配(架构优化⑤期间实测: 自托管端点降级时5s默认太紧, 大操作全部ReadTimeout;
         # 15s容忍慢端点完成流量, 真宕机仍快速失败)。env QDRANT_TIMEOUT覆写, 默认15s。
         if timeout is None:

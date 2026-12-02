@@ -22,6 +22,7 @@ class QdrantCfg:
     host: str = "http://localhost"
     port: int = 6333
     api_key: str = ""
+    collection_name: str = "chunks"  # ponytail: 曾失联—env QDRANT_COLLECTION_NAME从未被消费, 生产集合默认落"chunks"
 
 
 @dataclass
@@ -56,6 +57,7 @@ class Settings(BaseSettings):
     qdrant_host: str = "http://localhost"
     qdrant_port: int = 6333
     qdrant_api_key: str = ""
+    qdrant_collection_name: str = "chunks"  # env: QDRANT_COLLECTION_NAME
 
     # --- 阿里云 OSS ---
     oss_endpoint: str = ""
@@ -180,7 +182,8 @@ class Settings(BaseSettings):
 
     @property
     def qdrant_cfg(self) -> QdrantCfg:
-        return QdrantCfg(host=self.qdrant_host, port=self.qdrant_port, api_key=self.qdrant_api_key)
+        return QdrantCfg(host=self.qdrant_host, port=self.qdrant_port, api_key=self.qdrant_api_key,
+                         collection_name=self.qdrant_collection_name)
 
     @property
     def oss_cfg(self) -> OSSCfg:
