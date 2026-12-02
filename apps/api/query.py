@@ -81,6 +81,8 @@ class Citation(BaseModel):
     chunk_id: str
     document_id: str
     page: int
+    preview: str = ""  # 块内容前150字(前端引用溯源卡片)
+    score: float = 0.0  # rerank后相关性分数
 
 
 class QueryResponse(BaseModel):
@@ -179,10 +181,12 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
     _schedule_memory_write(memory_queue, user_id, req.question,
                            values.get("generation", ""), values.get("source", ""))
 
-    # 构造响应数据
+    # 构造响应数据(citations带preview/score供前端引用溯源卡片)
     response_data = {
         "answer": values.get("generation", ""),
-        "citations": [{"chunk_id": d.chunk_id, "document_id": d.document_id, "page": d.locator.get("page", 0)} for d in docs],
+        "citations": [{"chunk_id": d.chunk_id, "document_id": d.document_id,
+                       "page": d.locator.get("page", 0), "preview": d.content[:150],
+                       "score": round(d.score, 3)} for d in docs],
         "retry_count": values.get("retry_count", 0),
         "grounded": bool(ver.get("grounded")),
         "conversation_id": conv_id,
@@ -239,7 +243,9 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
                                values.get("generation", ""), values.get("source", ""))
         yield {"event": "done", "data": json.dumps({
             "answer": values.get("generation", ""),
-            "citations": [{"chunk_id": d.chunk_id, "document_id": d.document_id, "page": d.locator.get("page", 0)} for d in docs],
+            "citations": [{"chunk_id": d.chunk_id, "document_id": d.document_id,
+                           "page": d.locator.get("page", 0), "preview": d.content[:150],
+                           "score": round(d.score, 3)} for d in docs],
             "grounded": bool(ver.get("grounded")), "retry_count": values.get("retry_count", 0),
             "conversation_id": conv_id, "source": values.get("source", ""),
         }, ensure_ascii=False)}

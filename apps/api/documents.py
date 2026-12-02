@@ -67,7 +67,8 @@ class DocumentResponse(BaseModel):
 
 
 @router.post("/uploads/presign")
-async def presign_upload(req: PresignRequest, oss: OssStore = Depends(get_oss)) -> PresignResponse:
+async def presign_upload(req: PresignRequest, user: dict = Depends(get_current_user),
+                         oss: OssStore = Depends(get_oss)) -> PresignResponse:
     """生成OSS预签名上传URL"""
     version_id = str(uuid.uuid4())
     # ponytail: OSS key仅ASCII(version_id+扩展名), 规避中文/全角文件名presigned PUT时URL重编码与签名失配(403)

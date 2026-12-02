@@ -123,7 +123,8 @@ async def test_doc_list_filters_inaccessible_private_kb():
     m = FakeMySQL(rows=[])
     await DocumentRepository(m).list_active(None, accessible_owner="user_a")
     sql = m.calls[0][1]
-    assert "IN (NULL, %s)" in sql, "文档列表必须经kb.owner_id过滤私有库"
+    # ponytail: 可见性过滤必须是 IS NULL OR 直判 — 旧写法 IN (NULL, %s) 三值逻辑恒假, 公共库文档对所有人隐藏
+    assert "kb.owner_id IS NULL OR kb.owner_id=%s" in sql, "文档列表必须经kb.owner_id过滤(公共库+本用户私有库)"
     assert "user_a" in m.calls[0][2]
 
 

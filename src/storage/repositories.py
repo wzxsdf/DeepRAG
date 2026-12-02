@@ -138,13 +138,16 @@ class DocumentRepository:
         """文档列表. P3: accessible_owner(用户id)时只列出公共库+该用户私有库的文档; kb_id为精确过滤."""
         sql = ("SELECT d.id, d.title, d.kb_id, dv.status AS version_status, j.stage, j.status AS job_status, d.created_at "
                "FROM documents d LEFT JOIN document_versions dv ON dv.document_id=d.id "
-               "LEFT JOIN indexing_jobs j ON j.version_id=dv.id WHERE d.deleted_at IS NULL")
+               "LEFT JOIN indexing_jobs j ON j.version_id=dv.id "
+               "LEFT JOIN knowledge_bases kb ON kb.id=d.kb_id WHERE d.deleted_at IS NULL")
         args: tuple = ()
         if kb_id:
             sql += " AND d.kb_id=%s"
             args = (kb_id,)
         if accessible_owner is not None:
-            sql += (" AND (SELECT kb.owner_id FROM knowledge_bases kb WHERE kb.id=d.kb_id) IN (NULL, %s)")
+            # ponytail: 可见性=公共库(owner NULL)+本用户私有库. 原写法IN(NULL,%s)在三值逻辑下恒为NULL(假),
+            # 公共库文档对包括owner在内的所有用户永久隐藏 — 改IS NULL OR直判
+            sql += " AND (kb.owner_id IS NULL OR kb.owner_id=%s)"
             args = (*args, accessible_owner)
         sql += " ORDER BY d.created_at DESC LIMIT 100"
         rows = await self._m.fetch(sql, *args)
@@ -267,11 +270,16 @@ class IndexingJobRepository:
             await self._m.execute(
                 "UPDATE indexing_jobs SET status=%s, stage=%s, updated_at=NOW() WHERE id=%s", status, stage, job_id)
 
-    async def update_by_version(self, version_id: str, status: str, error_msg: str | None = None):
-        # ponytail: worker ingestion.py 用(按version_id更新, 非job_id)
+    async def update_by_version(self, version_id: str, status: str, error_msg: str | None = None,
+                                stage: str | None = None):
+        # ponytail: worker ingestion.py 用(按version_id更新, 非job_id).
+        # stage曾永停'PARSING'(建任务初值, 此方法从不更新) — 现显式随版本阶段推进: PARSING/INDEXING/INDEXED→READY, 失败FAILED
         if error_msg:
-            await self._m.execute("UPDATE indexing_jobs SET status=%s, error_msg=%s WHERE version_id=%s",
-                                 status, error_msg, version_id)
+            await self._m.execute("UPDATE indexing_jobs SET status=%s, stage=%s, error_msg=%s WHERE version_id=%s",
+                                 status, stage or "FAILED", error_msg, version_id)
+        elif stage:
+            await self._m.execute("UPDATE indexing_jobs SET status=%s, stage=%s WHERE version_id=%s",
+                                 status, stage, version_id)
         else:
             await self._m.execute("UPDATE indexing_jobs SET status=%s WHERE version_id=%s", status, version_id)
 
@@ -337,9 +345,15 @@ class ConversationRepository:
         return [ConversationMessage(conversation_id=conversation_id, role=r["role"], content=r["content"]) for r in rows]
 
     async def list_conversations(self, user_id: str) -> list[ConversationSummary]:
+        # ponytail: 标题取首条user消息(MIN(content)是字典序最小, 会取到assistant回答开头当标题)
         rows = await self._m.fetch(
-            "SELECT conversation_id, MIN(content) AS first_msg, MAX(created_at) AS last_at, COUNT(*) AS msg_cnt "
-            "FROM conversation_messages WHERE user_id=%s GROUP BY conversation_id ORDER BY last_at DESC", user_id)
+            "SELECT m.conversation_id, "
+            "COALESCE((SELECT m2.content FROM conversation_messages m2 "
+            "  WHERE m2.conversation_id=m.conversation_id AND m2.role='user' AND m2.user_id=%s "
+            "  ORDER BY m2.id LIMIT 1), MIN(m.content)) AS first_msg, "
+            "MAX(m.created_at) AS last_at, COUNT(*) AS msg_cnt "
+            "FROM conversation_messages m WHERE m.user_id=%s "
+            "GROUP BY m.conversation_id ORDER BY last_at DESC", user_id, user_id)
         return [ConversationSummary(id=r["conversation_id"], title=r["first_msg"] or "",
                                    messages=r["msg_cnt"], updated_at=r["last_at"]) for r in rows]
 
@@ -349,6 +363,12 @@ class ConversationRepository:
             "WHERE conversation_id=%s AND user_id=%s ORDER BY id", conversation_id, user_id)
         return [ConversationMessage(conversation_id=conversation_id, role=r["role"],
                                    content=r["content"], created_at=r["created_at"]) for r in rows]
+
+    async def delete_conversation(self, conversation_id: str, user_id: str) -> int:
+        """删除会话全部消息(按归属过滤). 返回影响行数(0=会话不存在或不属于该用户)."""
+        return await self._m.execute(
+            "DELETE FROM conversation_messages WHERE conversation_id=%s AND user_id=%s",
+            conversation_id, user_id)
 
     async def count_distinct_conversations(self) -> int:
         r = await self._m.fetchrow("SELECT COUNT(DISTINCT conversation_id) AS c FROM conversation_messages")

@@ -1,5 +1,5 @@
 # ponytail: 会话历史接口(按user隔离) — 经ConversationRepository; 建表收敛到lifespan ensure_schema
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from src.storage.mysql import MySQLStore
 from src.storage.repositories import ConversationRepository
@@ -22,3 +22,13 @@ async def list_messages(conv_id: str, user: dict = Depends(get_current_user), my
     """某会话的消息列表(校验归属)."""
     msgs = await ConversationRepository(mysql).get_messages(conv_id, user["user_id"])
     return [{"role": m.role, "content": m.content, "created_at": str(m.created_at)} for m in msgs]
+
+
+@router.delete("/conversations/{conv_id}")
+async def delete_conversation(conv_id: str, user: dict = Depends(get_current_user),
+                              mysql: MySQLStore = Depends(get_mysql)):
+    """删除会话(按归属, 仅删自己的消息). 0行删除→404."""
+    deleted = await ConversationRepository(mysql).delete_conversation(conv_id, user["user_id"])
+    if not deleted:
+        raise HTTPException(404, "会话不存在")
+    return {"conversation_id": conv_id, "status": "DELETED"}
