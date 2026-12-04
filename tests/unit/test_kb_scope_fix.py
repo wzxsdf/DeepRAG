@@ -109,6 +109,7 @@ async def test_graph_state_empty_kb_ids_keeps_unfiltered_semantics(monkeypatch):
 
     API层修复只把'空'解析成显式列表, 不改graph/检索层的[]→None语义。"""
     import src.agents.graph as G
+    import src.agents.react_agent as RA
     import src.retrieval.reranker as RR
     from src.storage.protocol import RetrievalFilter, RetrievedDocument
 
@@ -125,7 +126,14 @@ async def test_graph_state_empty_kb_ids_keeps_unfiltered_semantics(monkeypatch):
     async def fake_rerank(query, docs, top_n=5):
         return docs
 
+    async def fake_react(retriever, question, tenant_id="default", kb_ids=None,
+                         history=None, memory_context=""):
+        # ponytail: 打桩tool_agent(阈值短路后的兜底路径) — 不构建真实create_agent,
+        # 否则CI最小依赖闭包(无langchain-openai)在ChatOpenAI初始化即崩(20261204 CI实踩)
+        return {"generation": "常识回答", "source": "fallback_unverified"}
+
     monkeypatch.setattr(RR, "rerank", fake_rerank)
+    monkeypatch.setattr(RA, "run_react_agent", fake_react)
     graph = G.build_graph(FakeRetriever())
 
     base = {"question": "q", "query": "q", "tenant_id": "default", "retry_count": 0,
