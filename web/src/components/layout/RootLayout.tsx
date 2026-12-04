@@ -1,7 +1,10 @@
+// 全局布局 - 桌面常驻侧栏(nav+历史会话) / 移动端抽屉+顶栏(h-dvh防地址栏遮挡)
+// 导航: 对话/知识库/记忆/监控; 会话列表全局可见, 点击跳/chat回填
+
 import { NavLink, Outlet, useLocation } from "react-router-dom"
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 import { motion, AnimatePresence } from "framer-motion"
-import { MessageSquare, FolderOpen, Activity, LogOut, Sparkles } from "lucide-react"
+import { MessageSquare, FolderOpen, Activity, LogOut, Sparkles, Brain, Menu } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useAuthStore } from "@/store/authStore"
 import { useChatStore } from "@/store/chatStore"
@@ -11,6 +14,7 @@ import { cn } from "@/lib/utils"
 const nav = [
   { to: "/chat", label: "对话", icon: MessageSquare },
   { to: "/kb", label: "知识库", icon: FolderOpen },
+  { to: "/memory", label: "记忆", icon: Brain },
   { to: "/monitor", label: "监控", icon: Activity },
 ]
 
@@ -19,15 +23,30 @@ export function RootLayout() {
   const logout = useAuthStore((s) => s.logout)
   const loadSessions = useChatStore((s) => s.loadSessions)
   const location = useLocation()
+  const [drawerOpen, setDrawerOpen] = useState(false)
 
   // 会话列表全局拉取(聊天页发送后也会刷新列表)
   useEffect(() => {
     loadSessions()
   }, [loadSessions])
 
+  const closeDrawer = () => setDrawerOpen(false)
+
   return (
-    <div className="flex h-screen overflow-hidden bg-background">
-      <aside className="w-60 shrink-0 border-r bg-card flex flex-col">
+    <div className="flex h-dvh overflow-hidden bg-background">
+      {/* 移动端遮罩 */}
+      {drawerOpen && (
+        <div className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={closeDrawer} />
+      )}
+
+      {/* 侧栏: 移动端抽屉(fixed+translate) / 桌面常驻 */}
+      <aside
+        className={cn(
+          "fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col border-r bg-card transition-transform duration-200",
+          "md:static md:translate-x-0",
+          drawerOpen ? "translate-x-0" : "-translate-x-full"
+        )}
+      >
         <div className="flex items-center gap-2.5 p-5 border-b">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-500 shadow-md">
             <Sparkles className="h-5 w-5 text-white" />
@@ -42,6 +61,7 @@ export function RootLayout() {
             <NavLink
               key={n.to}
               to={n.to}
+              onClick={closeDrawer}
               className={({ isActive }) =>
                 cn(
                   "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
@@ -53,8 +73,8 @@ export function RootLayout() {
             </NavLink>
           ))}
         </nav>
-        {/* 历史会话区: 占据剩余高度, 列表内部滚动 */}
-        <SidebarSessions />
+        {/* 历史会话区: 占据剩余高度, 列表内部滚动; 移动端点击后关抽屉 */}
+        <SidebarSessions onNavigate={closeDrawer} />
         <div className="p-3 border-t">
           <div className="px-3 py-1.5 mb-1 text-xs text-muted-foreground truncate">{user?.email}</div>
           <Button
@@ -70,20 +90,39 @@ export function RootLayout() {
           </Button>
         </div>
       </aside>
-      <main className="flex-1 overflow-hidden">
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={location.pathname}
-            className="h-full"
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.2 }}
+
+      {/* 主列: 移动端顶栏(汉堡+logo) + 内容区 */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex items-center gap-3 border-b border-border bg-card/80 px-3 py-2 backdrop-blur md:hidden">
+          <button
+            onClick={() => setDrawerOpen(true)}
+            className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            title="打开菜单"
           >
-            <Outlet />
-          </motion.div>
-        </AnimatePresence>
-      </main>
+            <Menu className="h-5 w-5" />
+          </button>
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-gradient-to-br from-indigo-500 to-violet-500">
+              <Sparkles className="h-4 w-4 text-white" />
+            </div>
+            <span className="font-bold text-foreground">DeepRAG</span>
+          </div>
+        </div>
+        <main className="min-h-0 flex-1 overflow-hidden">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={location.pathname}
+              className="h-full"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2 }}
+            >
+              <Outlet />
+            </motion.div>
+          </AnimatePresence>
+        </main>
+      </div>
     </div>
   )
 }

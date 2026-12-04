@@ -21,7 +21,7 @@ function relativeTime(d: Date): string {
   return d.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 }
 
-export function SidebarSessions() {
+export function SidebarSessions({ onNavigate }: { onNavigate?: () => void }) {
   const { sessions, currentSessionId, isStreaming, loadConversation, removeSession } = useChatStore();
   const navigate = useNavigate();
   const location = useLocation();
@@ -32,6 +32,8 @@ export function SidebarSessions() {
     setLoadingId(id);
     if (location.pathname !== '/chat') navigate('/chat');
     await loadConversation(id);
+    // 移动端抽屉: 选择会话后收起
+    onNavigate?.();
     setLoadingId(null);
   };
 
@@ -92,7 +94,8 @@ export function SidebarSessions() {
                     onClick={(e) => handleDelete(e, s.id)}
                     className={cn(
                       'mt-0.5 rounded p-1 text-muted-foreground/50 transition-all hover:bg-destructive/10 hover:text-destructive',
-                      isStreaming ? 'hidden' : 'opacity-0 group-hover:opacity-100'
+                      // 触屏无hover: 移动端常显, 桌面hover显
+                      isStreaming ? 'hidden' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'
                     )}
                     title="删除会话"
                   >

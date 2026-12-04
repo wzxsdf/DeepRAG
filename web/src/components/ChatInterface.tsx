@@ -21,7 +21,6 @@ import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
-import rehypeHighlight from 'rehype-highlight';
 
 // 引用溯源卡片(done.citations: chunk片段预览+分数, 可跳原文PDF)
 function CitationChips({ citations }: { citations: Citation[] }) {
@@ -96,7 +95,6 @@ export function MarkdownRenderer({ content, className = '' }: MarkdownRendererPr
     <div className={`chat-prose prose prose-sm max-w-none ${className}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkBreaks]}
-        rehypePlugins={[rehypeHighlight]}
         components={{
           code({ className, children, ...props }: any) {
             const match = /language-(\w+)/.exec(className || '');
@@ -498,7 +496,7 @@ export function ChatInterface() {
   return (
     <div className="flex flex-col flex-1 h-full bg-gradient-to-b from-indigo-50/60 via-white to-white">
       {/* 顶部导航栏 */}
-      <div className="flex items-center justify-between px-6 py-3 bg-card/80 backdrop-blur border-b border-border">
+      <div className="flex items-center justify-between px-3 md:px-6 py-3 bg-card/80 backdrop-blur border-b border-border">
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-500 shadow-md">
             <Sparkles className="h-5 w-5 text-white" />
@@ -528,7 +526,7 @@ export function ChatInterface() {
           <div
             ref={scrollRef}
             onScroll={handleScroll}
-            className="flex-1 overflow-y-auto p-6 space-y-6"
+            className="flex-1 overflow-y-auto p-3 md:p-6 space-y-6"
           >
             {messages.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-full text-center px-4">
@@ -612,7 +610,7 @@ export function ChatInterface() {
           </div>
 
           {/* 输入区域 */}
-          <div className="border-t border-border bg-card/80 backdrop-blur px-6 py-4">
+          <div className="border-t border-border bg-card/80 backdrop-blur px-3 md:px-6 py-4">
             {/* 模式选择器: 决定后端走工具agent(quick)/检索链路(kb)/智能路由(agent); 悬浮显示简介卡片 */}
             <div className="mb-2 flex items-center gap-1">
               {MODES.map((m) => (
@@ -666,7 +664,7 @@ export function ChatInterface() {
                   {kbOpen && (
                     <>
                       <div className="fixed inset-0 z-10" onClick={() => setKbOpen(false)} />
-                      <div className="absolute bottom-full left-0 z-20 mb-2 w-72 rounded-xl border border-border bg-card p-2 shadow-xl">
+                      <div className="absolute bottom-full left-0 z-20 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-card p-2 shadow-xl">
                         <div className="px-2 pb-1.5 pt-1 text-[10px] text-muted-foreground">
                           勾选限定检索范围，不选则检索全部可见知识库
                         </div>

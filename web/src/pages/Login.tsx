@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react"
-import { useNavigate, Link } from "react-router-dom"
+import { useNavigate, Link, Navigate } from "react-router-dom"
 import { motion } from "framer-motion"
 import { toast } from "sonner"
 import { Sparkles, Mail, Lock } from "lucide-react"
@@ -15,6 +15,9 @@ export default function Login() {
   const [loading, setLoading] = useState(false)
   const setAuth = useAuthStore((s) => s.setAuth)
   const navigate = useNavigate()
+
+  // 已登录访问登录页 → 直达对话(反向守卫)
+  if (localStorage.getItem("token")) return <Navigate to="/chat" replace />
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -32,9 +35,9 @@ export default function Login() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-indigo-50 via-white to-violet-50 dark:from-slate-950 dark:via-slate-900 dark:to-indigo-950 p-4">
-      <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.4 }}>
-        <Card className="w-[400px] backdrop-blur-sm bg-card/80">
+    <div className="min-h-dvh flex items-center justify-center bg-gradient-to-br from-indigo-50 via-white to-violet-50 dark:from-slate-950 dark:via-slate-900 dark:to-indigo-950 p-4">
+      <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.4 }} className="w-full max-w-[400px]">
+        <Card className="w-full backdrop-blur-sm bg-card/80">
           <CardHeader className="text-center">
             <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 shadow-lg">
               <Sparkles className="h-6 w-6 text-white" />

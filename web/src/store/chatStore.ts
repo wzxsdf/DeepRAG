@@ -235,28 +235,18 @@ export const useChatStore = create<ChatState>()(
         }));
       },
 
-      // 加载会话列表(后端契约: GET /api/v1/conversations → [{id,title,messages,updated_at}], 需Bearer)
+      // 加载会话列表(后端契约: GET /conversations → [{id,title,messages,updated_at}]; 走axios获得401拦截)
       loadSessions: async () => {
         try {
-          const token = localStorage.getItem('token');
-          const response = await fetch('/api/v1/conversations', {
-            headers: {
-              'Content-Type': 'application/json',
-              ...(token ? { Authorization: `Bearer ${token}` } : {})
-            }
-          });
-
-          if (response.ok) {
-            const data = await response.json();
-            const sessions: ConversationSession[] = (Array.isArray(data) ? data : []).map((c: any) => ({
-              id: c.id,
-              title: c.title || '新对话',
-              createdAt: new Date(c.updated_at),
-              lastActivity: new Date(c.updated_at),
-              messageCount: c.messages ?? 0
-            }));
-            set({ sessions });
-          }
+          const data = await chatApi.conversations();
+          const sessions: ConversationSession[] = (Array.isArray(data) ? data : []).map((c: any) => ({
+            id: c.id,
+            title: c.title || '新对话',
+            createdAt: new Date(c.updated_at),
+            lastActivity: new Date(c.updated_at),
+            messageCount: c.messages ?? 0
+          }));
+          set({ sessions });
         } catch (error) {
           console.error('加载会话列表失败:', error);
         }
