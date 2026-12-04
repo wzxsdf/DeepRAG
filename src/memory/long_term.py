@@ -290,6 +290,32 @@ class LongTermMemoryStore:
             log.warning("long_term_memory_list_failed", user_id=user_id, error=type(e).__name__, msg=str(e))
             return []
 
+    async def get(self, memory_id: str) -> Optional[dict]:
+        """按 id 取单条记忆(payload展开)。不存在/异常返回 None。
+
+        ponytail: 管理端点归属校验用(payload.user_id vs 当前用户), 防IDOR越权改删他人记忆。
+        """
+        try:
+            pts = await asyncio.to_thread(
+                self.client.retrieve, self.collection_name, [memory_id],
+                with_payload=True, with_vectors=False,
+            )
+            if not pts:
+                return None
+            payload = dict(pts[0].payload or {})
+            return {
+                "id": str(pts[0].id),
+                "user_id": payload.get("user_id", ""),
+                "content": payload.get("content", ""),
+                "memory_type": payload.get("memory_type", ""),
+                "created_at": self._parse_time(payload.get("created_at")),
+                "access_count": payload.get("access_count", 0),
+                "importance": payload.get("importance", 0.5),
+            }
+        except Exception as e:
+            log.warning("long_term_memory_get_failed", memory_id=memory_id, error=type(e).__name__, msg=str(e))
+            return None
+
     async def delete_one(self, memory_id: str) -> None:
         """按 id 删除单条记忆(去重时删冗余)。幂等。"""
         try:

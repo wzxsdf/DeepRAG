@@ -197,7 +197,8 @@ class DocumentRepository:
         ])
 
     async def count(self) -> int:
-        r = await self._m.fetchrow("SELECT COUNT(*) AS c FROM documents")
+        # ponytail: 过滤软删(监控口径应反映真实可见文档; 原全量计数含已删行偏大)
+        r = await self._m.fetchrow("SELECT COUNT(*) AS c FROM documents WHERE deleted_at IS NULL")
         return (r or {}).get("c", 0)
 
 
@@ -307,7 +308,11 @@ class ChunkRepository:
         return [r["parent_id"] for r in rows]
 
     async def count(self) -> int:
-        r = await self._m.fetchrow("SELECT COUNT(*) AS c FROM chunks")
+        # ponytail: 经join过滤软删文档(软删文档的chunks在purge前仍物理存在, 原全量计数偏大)
+        r = await self._m.fetchrow(
+            "SELECT COUNT(*) AS c FROM chunks c "
+            "JOIN document_versions dv ON c.version_id=dv.id "
+            "JOIN documents d ON dv.document_id=d.id WHERE d.deleted_at IS NULL")
         return (r or {}).get("c", 0)
 
 

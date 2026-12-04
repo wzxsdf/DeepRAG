@@ -1,5 +1,6 @@
-# ponytail: 监控接口 - 入库job统计/文档chunk会话计数/依赖健康; 计数经Repository(删内联SQL)
+# ponytail: 监控接口 - 入库job统计/文档chunk会话计数/依赖健康 + 记忆管理端点(F2/F3). 计数经Repository
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel
 
 from src.storage.mysql import MySQLStore
 from src.storage.qdrant_store import QdrantWriter
@@ -30,7 +31,13 @@ async def metrics(user: dict = Depends(get_current_user),
     except Exception:
         pass  # ponytail: conversation_messages表可能未建(无对话时)
 
-    deps = {"mysql": "ok", "qdrant": "unknown", "oss": "unknown"}
+    # ponytail: mysql健康真实ping(原硬编码"ok", 连接池坏也显示ok)
+    deps = {"mysql": "unknown", "qdrant": "unknown", "oss": "unknown"}
+    try:
+        await mysql.fetch("SELECT 1")
+        deps["mysql"] = "ok"
+    except Exception:
+        deps["mysql"] = "error"
     try:
         qdrant.client.get_collection("chunks")
         deps["qdrant"] = "ok"
@@ -61,60 +68,72 @@ async def metrics(user: dict = Depends(get_current_user),
 
 @router.post("/memory/consolidate")
 async def consolidate_memory(user: dict = Depends(get_current_user),
-                             user_id: str | None = None,
                              consolidator=Depends(get_consolidator)):
-    """P3 手动触发记忆整合(去重+抽象提炼)。
+    """P3 手动触发当前用户的记忆整合(去重+抽象提炼)。
 
-    - 不传 user_id: 全量整合所有用户
-    - 传 user_id: 仅整合指定用户
-    返回整合统计。consolidator 未启用(P1关闭)时返回 skipped。
+    ponytail: 原可传任意user_id或全量整合(任意登录用户可对他人触发LLM整合, 越权) — 收紧为仅本人。
+    全量整合属管理操作, 待有角色体系再暴露。
     """
     if consolidator is None:
         return {"skipped": True, "reason": "memory consolidator disabled (P1 long_term off)"}
-    if user_id:
-        stats = await consolidator.consolidate_user(user_id)
-    else:
-        stats = await consolidator.consolidate_all()
+    stats = await consolidator.consolidate_user(user["user_id"])
     return {"status": "ok", "stats": stats}
 
 
 @router.get("/memory/list")
 async def list_memory(user: dict = Depends(get_current_user),
-                      user_id: str = "default",
                       memory_type: str | None = None,
                       long_term_store=Depends(get_long_term_store)):
-    """F2: 查看某用户的长期记忆(人工核查/调试)。"""
-    if long_term_store is None:
-        return {"skipped": True, "reason": "long_term store disabled"}
-    items = await long_term_store.list_all(user_id, memory_type=memory_type or None)
-    return {"user_id": user_id, "count": len(items), "memories": items}
+    """F2: 查看当前用户长期记忆(人工核查/调试)。
 
-
-@router.post("/memory/update")
-async def update_memory(user: dict = Depends(get_current_user),
-                        memory_id: str = "",
-                        content: str | None = None,
-                        importance: float | None = None,
-                        long_term_store=Depends(get_long_term_store)):
-    """F2: 编辑记忆(人工修正)。content 改会重 embed; importance 调重要性。
-
-    consolidator 整合时可据此修正 LLM 抽取错误。
+    ponytail: 原user_id参数默认"default"且可传任意值查看他人记忆(越权) — 强制当前用户。
     """
     if long_term_store is None:
         return {"skipped": True, "reason": "long_term store disabled"}
-    if not memory_id:
+    items = await long_term_store.list_all(user["user_id"], memory_type=memory_type or None)
+    return {"user_id": user["user_id"], "count": len(items), "memories": items}
+
+
+class MemoryUpdateRequest(BaseModel):
+    memory_id: str
+    content: str | None = None
+    importance: float | None = None
+
+
+@router.post("/memory/update")
+async def update_memory(req: MemoryUpdateRequest,
+                        user: dict = Depends(get_current_user),
+                        long_term_store=Depends(get_long_term_store)):
+    """F2: 编辑本人记忆(人工修正)。content 改会重 embed; importance 调重要性。
+
+    ponytail: 原为Query参数且不校验归属(可改他人记忆, IDOR) — 改JSON Body + get()归属校验。
+    """
+    if long_term_store is None:
+        return {"skipped": True, "reason": "long_term store disabled"}
+    if not req.memory_id:
         return {"status": "error", "reason": "memory_id required"}
-    ok = await long_term_store.update(memory_id, content=content, importance=importance)
-    return {"status": "ok" if ok else "error", "memory_id": memory_id}
+    if (req.content is None) and (req.importance is None):
+        return {"status": "error", "reason": "content 或 importance 至少传一个"}
+    item = await long_term_store.get(req.memory_id)
+    if not item or item.get("user_id") != user["user_id"]:
+        return {"status": "error", "reason": "forbidden"}
+    ok = await long_term_store.update(req.memory_id, content=req.content, importance=req.importance)
+    return {"status": "ok" if ok else "error", "memory_id": req.memory_id}
 
 
 @router.delete("/memory/{memory_id}")
 async def delete_memory(memory_id: str,
                         user: dict = Depends(get_current_user),
                         long_term_store=Depends(get_long_term_store)):
-    """F2: 删除单条记忆(过时/错误/隐私)。"""
+    """F2: 删除本人单条记忆(过时/错误/隐私)。幂等。
+
+    ponytail: 原不校验归属可删任意记忆(IDOR) — 先get校验user_id。
+    """
     if long_term_store is None:
         return {"skipped": True, "reason": "long_term store disabled"}
+    item = await long_term_store.get(memory_id)
+    if not item or item.get("user_id") != user["user_id"]:
+        return {"status": "error", "reason": "forbidden"}
     await long_term_store.delete_one(memory_id)
     return {"status": "ok", "deleted": memory_id}
 
@@ -129,3 +148,44 @@ async def consolidate_status(user: dict = Depends(get_current_user),
     if consolidator is None:
         return {"skipped": True, "reason": "memory consolidator disabled"}
     return {"status": "ok", "consolidator": consolidator.get_status()}
+
+
+# ---------- 用户画像 facts(MySQL user_facts, 原无任何API) ----------
+
+@router.get("/memory/facts")
+async def list_facts(user: dict = Depends(get_current_user),
+                     fact_store=Depends(get_fact_store)):
+    """当前用户全部画像事实(key/value/confidence/updated_at)。"""
+    if fact_store is None:
+        return {"skipped": True, "reason": "fact store disabled"}
+    items = await fact_store.get_all_detail(user["user_id"])
+    return {"user_id": user["user_id"], "count": len(items), "facts": items}
+
+
+class FactUpsertRequest(BaseModel):
+    key: str
+    value: str
+
+
+@router.post("/memory/facts")
+async def upsert_fact(req: FactUpsertRequest,
+                      user: dict = Depends(get_current_user),
+                      fact_store=Depends(get_fact_store)):
+    """新增/覆盖一条画像事实(经normalize_key归一化+_is_sensitive过滤)。"""
+    if fact_store is None:
+        return {"skipped": True, "reason": "fact store disabled"}
+    if not req.key.strip() or not req.value.strip():
+        return {"status": "error", "reason": "key/value required"}
+    await fact_store.upsert(user["user_id"], req.key.strip(), req.value.strip())
+    return {"status": "ok", "key": req.key.strip()}
+
+
+@router.delete("/memory/facts/{key}")
+async def delete_fact(key: str,
+                      user: dict = Depends(get_current_user),
+                      fact_store=Depends(get_fact_store)):
+    """删除本人一条画像事实。幂等。"""
+    if fact_store is None:
+        return {"skipped": True, "reason": "fact store disabled"}
+    await fact_store.delete(user["user_id"], key)
+    return {"status": "ok", "deleted": key}

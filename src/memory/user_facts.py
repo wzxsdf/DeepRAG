@@ -126,6 +126,24 @@ class UserFactStore:
             log.warning("user_fact_load_failed", user_id=user_id, error=str(e))
             return {}
 
+    async def get_all_detail(self, user_id: str) -> list[dict]:
+        """读取某用户全部事实(带元数据)。管理端点用; get_all 供 prompt 注入(轻量)。
+
+        Returns:
+            list[dict]: [{fact_key, fact_value, confidence, updated_at}]
+        """
+        try:
+            rows = await self._m.fetch(
+                "SELECT fact_key, fact_value, confidence, updated_at "
+                "FROM user_facts WHERE user_id=%s ORDER BY updated_at DESC", user_id
+            )
+            return [{"fact_key": r["fact_key"], "fact_value": r["fact_value"],
+                     "confidence": float(r.get("confidence", 1.0) or 1.0),
+                     "updated_at": str(r.get("updated_at") or "")} for r in rows]
+        except Exception as e:
+            log.warning("user_fact_detail_load_failed", user_id=user_id, error=str(e))
+            return []
+
     async def delete(self, user_id: str, key: str) -> None:
         """删除单条事实。"""
         try:

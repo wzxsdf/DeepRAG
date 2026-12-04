@@ -213,7 +213,8 @@ class MemoryConsolidator:
         try:
             collected, offset = set(), None
             while True:
-                batch, offset = await self.store.client.scroll(
+                # ponytail: QdrantClient.scroll是同步API, 原误用await必抛TypeError被吞成[]→全量整合user_count恒0
+                batch, offset = self.store.client.scroll(
                     self.store.collection_name, limit=100, offset=offset,
                     with_payload=True, with_vectors=False,
                 )
