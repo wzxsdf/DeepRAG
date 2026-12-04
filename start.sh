@@ -3,7 +3,9 @@
 # 用法: 在 Git Bash 里  bash start.sh   (或 ./start.sh)
 # 单终端合并两边日志, Ctrl+C 停止全部
 
-cd /e/DeepRAG || { echo "找不到 /e/DeepRAG"; exit 1; }
+# 项目根 = 本脚本所在目录(不硬编码路径, 任何克隆位置都能跑)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR" || { echo "找不到项目目录: $SCRIPT_DIR"; exit 1; }
 
 # Ctrl+C / 终止时, taskkill 杀进程树(防 uvicorn/vite 子进程残留占用端口), fallback kill
 cleanup() {

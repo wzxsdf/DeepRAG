@@ -26,10 +26,12 @@ Most RAG demos retrieve once and answer. DeepRAG implements **CRAG (Corrective R
 - **Honest-refusal rate**: unanswerable questions must refuse or flag unverified; fabricated citations count as dishonest
 - **Chunk-resumable eval runner**: per-question checkpoint, bad-window circuit breaker, window fingerprint (rerank score drift across time windows identified and defended)
 
-### 🏢 Multi-tenant security
-- Forced JWT auth (401, no anonymous fallback); tenant propagated from token (request-body tenant ignored — anti-spoofing)
-- KB ownership (`owner_id`): private KBs enforced across read/write/delete/upload/query (403 on violation), `kb_ids` validated one-by-one
+### 🔐 Auth & multi-user KB isolation
+- Forced JWT auth (401, no anonymous fallback); **refuses to start without `JWT_SECRET`**; sliding-window rate limiting on login/register (429)
+- KB ownership (`owner_id`): private KBs enforced across read/write/delete/upload/query (403 on violation); explicit `kb_ids` validated one-by-one; **unselected scope resolved server-side to "public + own private"** so retrieval never crosses users
 - Per-user cache keys; conversation history filtered by ownership
+
+> Honest note: "multi-tenant" here is **user-level KB isolation** — all users register into the `default` tenant and isolation is enforced via KB `owner_id` through retrieval scope/cache/history. True tenant allocation is on the enterprise roadmap.
 
 ### 💬 Serving & documents
 - FastAPI + dual-channel SSE (agent step events + token streaming)
@@ -68,13 +70,24 @@ flowchart TB
 
 ## Quick Start
 
+Prerequisites: Python 3.11+, Node.js 18+, Docker.
+
 ```bash
-docker compose up -d          # MySQL / Redis / Qdrant
+docker compose up -d          # MySQL / Redis / Qdrant (ports mapped to host)
 python scripts/init_mysql.py  # schema
-pip install -e .
-cp .env.example .env          # fill OSS/Qdrant/MySQL/LLM/embedding credentials
-python -m apps.api.main       # ingestion runs in-process (BackgroundTasks)
+pip install -e .              # backend
+cd web && npm install && cd .. # frontend
+cp .env.example .env          # fill OSS/LLM/embedding credentials; JWT_SECRET is REQUIRED (startup fails without it)
+bash start.sh                 # one command: API :8000 + web :5173 (or run `python -m apps.api.main` and `cd web && npm run dev` separately)
 ```
+
+Open **http://localhost:5173**, register and start asking. API docs at http://localhost:8000/docs .
+
+## Screenshots
+
+![CRAG answer with execution trace and citations](docs/screenshots/chat_citation.png)
+
+More screenshots in the [Chinese README](README.md#-界面一览).
 
 Query (auth required since P3):
 
@@ -90,9 +103,12 @@ curl -X POST http://localhost:8000/api/v1/query \
 
 ## Roadmap
 
-- [ ] **Reranker-side optimization**: the remaining colloquial-question gap is localized to cross-encoder scoring (docs retrieved but scored <0.30) → local reranker / per-question threshold calibration
+- [x] Security hardening (server-side retrieval scoping + JWT fail-fast + auth rate limiting)
+- [ ] **MCP server**: expose KB retrieval as an MCP tool so agents (Claude Code / Cursor) can use DeepRAG as a knowledge backend
+- [ ] **Deployment**: app-level Dockerfile + full-stack compose one-command up; local/MinIO object storage backend (drop the Alibaba OSS hard dependency); demo corpus seeded on first start
+- [ ] Reranker-side optimization: the remaining colloquial-question gap is localized to cross-encoder scoring (docs retrieved but scored <0.30) → local reranker / per-question threshold calibration
 - [ ] Long-term memory A/B re-evaluation (code retained, off by default)
-- [ ] Deeper agent planning/tooling
+- [ ] English UI (i18n) + comparable numbers on a public long-document benchmark
 
 ## Docs
 

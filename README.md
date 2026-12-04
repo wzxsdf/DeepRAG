@@ -3,15 +3,16 @@
 # DeepRAG 🔍
 
 **基于 LangGraph 的 Agentic RAG 智能问答系统 — CRAG 纠正式检索增强生成完整实现**
-**Agentic RAG (Corrective RAG) framework on LangGraph — hybrid retrieval, reranking, self-correction, multi-tenant**
+**Agentic RAG (Corrective RAG) framework on LangGraph — hybrid retrieval, reranking, self-correction, eval harness**
 
-CRAG 自纠闭环 · 混合召回(BGE-M3 + BM25/RRF) · Cross-Encoder 重排 · 消融评测基线 · 多租户 JWT · SSE 流式
+CRAG 自纠闭环 · 混合召回(BGE-M3 + BM25/RRF) · Cross-Encoder 重排 · 消融评测基线 · JWT 鉴权与知识库隔离 · SSE 流式
 
 [![CI](https://github.com/wzxsdf/DeepRAG/actions/workflows/ci.yml/badge.svg)](https://github.com/wzxsdf/DeepRAG/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-1.x-green?logo=langchain&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-teal?logo=fastapi&logoColor=white)
 ![Qdrant](https://img.shields.io/badge/Qdrant-dense%2Bsparse-red?logo=qdrant&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![stars](https://img.shields.io/github/stars/wzxsdf/DeepRAG?style=social)](https://github.com/wzxsdf/DeepRAG/stargazers)
 
 [English TL;DR](#-english-tldr) · [评测基线](docs/trials/baseline.md) · [English README](README_EN.md)
@@ -34,8 +35,18 @@ DeepRAG is a production-style **Agentic RAG** system implementing **CRAG (Correc
 
 - **Hybrid retrieval**: BGE-M3 dense + Qdrant native BM25 fused with weighted RRF, then Cross-Encoder (BGE-Reranker-v2-M3) reranking — ablated, with weights sweep archived
 - **Honest evaluation harness**: golden ablation baseline, independent cross-family LLM judge, unanswerable negative set measuring honest-refusal rate, chunk-resumable eval runner with bad-window circuit breaker
-- **Multi-tenant**: forced JWT auth, KB ownership (`owner_id`), tenant propagated from token (request body ignored), per-user cache keys
+- **Multi-user KB isolation**: forced JWT auth (fails fast without `JWT_SECRET`), login/register rate limiting, KB ownership (`owner_id`) — unresolved `kb_ids` are resolved server-side to "public + own private" so retrieval never crosses users; per-user cache keys
 - **Engineering**: FastAPI + SSE streaming, PyMuPDF parent-child chunking (small-to-big), MySQL/Qdrant/OSS/Redis, in-process async ingestion
+
+## 🖼 界面一览
+
+![CRAG 检索问答：执行过程可展开 + 引用溯源](docs/screenshots/chat_citation.png)
+
+*kb 模式问答：执行过程（7 步）可展开观察 CRAG 状态机流转；引用带 rerank 分数/页码/原文预览，可跳转查看原文*
+
+| 知识库管理 | 记忆管理（默认关断，可开启） |
+|---|---|
+| ![知识库管理](docs/screenshots/knowledge_base.png) | ![记忆管理](docs/screenshots/memory.png) |
 
 ## ✨ 核心特性
 
@@ -56,10 +67,12 @@ DeepRAG is a production-style **Agentic RAG** system implementing **CRAG (Correc
 - **分块断点续跑**：逐问 checkpoint、坏窗口熔断、窗口指纹预检（跨时间窗 trial 可解释）
 - 全部 trial 记录入档 `docs/trials/`，基线 `mean±std` 可回归对比
 
-### 🏢 多租户与安全
-- JWT 强制鉴权（401 兜底，无匿名用户），tenant 从 token → users 表 → 检索过滤/入库/缓存世代**全链路贯通**，请求体 tenant_id 忽略（防伪造）
-- KB 归属模型：`owner_id` 私有库 + 公共库兼容，越权 403；`kb_ids` 逐个校验防枚举越权检索
-- 答案缓存按用户隔离；会话历史按归属过滤
+### 🔐 鉴权与知识库隔离
+- JWT 强制鉴权（401 兜底，无匿名用户）；`JWT_SECRET` 未配置**拒绝启动**（无公开默认密钥）；登录/注册内置滑动窗口限流（429）
+- KB 归属模型：`owner_id` 私有库 + 公共库兼容，越权 403；显式 `kb_ids` 逐个校验防枚举；**未选库时服务端收敛为"公共库+本人私有库"再下推检索**（修复：空 kb_ids 曾按 tenant 直通，可检索到他人私有库内容）
+- 请求体 tenant_id 忽略（防伪造）；答案缓存按用户隔离；会话历史按归属过滤
+
+> **诚实口径**：当前"多租户"实为**用户级知识库隔离**——注册用户均在 default 租户，隔离依赖 KB `owner_id` 贯通到检索范围/缓存/会话；真正的租户分配列入企业化路线。
 
 ### 💬 对话与流式
 - SSE 双通道流式：Agent 节点进度（step）+ 逐 token 输出
@@ -97,26 +110,32 @@ flowchart TB
 
 ## 🚀 快速启动
 
+前置：Python 3.11+、Node.js 18+、Docker。
+
 ```bash
-# 1. 起依赖服务 (MySQL / Redis / Qdrant)
+# 1. 起依赖服务 (MySQL / Redis / Qdrant, 端口已映射到宿主机)
 docker compose up -d
 
 # 2. 初始化MySQL表
 python scripts/init_mysql.py
 
-# 3. 安装依赖
-pip install --user -e .
+# 3. 安装依赖 (后端 + 前端)
+pip install -e .
+cd web && npm install && cd ..
 
-# 4. 配置 .env (OSS/Qdrant/MySQL/LLM/embedding 凭据)
-copy .env.example .env
+# 4. 配置 .env (填 OSS / LLM / embedding 凭据; JWT_SECRET 必填, 未配置API拒绝启动)
+copy .env.example .env        # Linux/macOS: cp .env.example .env
 
-# 5. 起API
-python -m apps.api.main
-
-# 6. 入库流水线为API进程内异步(BackgroundTasks), 无需单独Worker
+# 5. 启动 (二选一)
+bash start.sh                 # 一键: 后端:8000 + 前端:5173, 合并日志, Ctrl+C 全停
+# 或分别执行:
+#   python -m apps.api.main   # 后端 (入库流水线为API进程内异步, 无需单独Worker)
+#   cd web && npm run dev     # 前端
 ```
 
-访问 http://localhost:8000 → `/health` 查依赖状态，`/api/v1/query` 问答（需登录拿 token，见下方查询示例）。
+打开 **http://localhost:5173** 注册/登录即可使用；API 文档在 http://localhost:8000/docs 。
+
+> .env 默认按"宿主机起 API"方式配置（localhost + compose 同款密码 `deeprag_dev`）；若 API 也跑在容器里，把 host 改回服务名 `mysql` / `redis` / `http://qdrant`。
 
 ## 📡 查询示例
 
@@ -137,11 +156,12 @@ curl -X POST http://localhost:8000/api/v1/query \
   -d '{"question":"它输出多少维?","conversation_id":"sess-1","mode":"kb"}'
 ```
 
-## 🔐 鉴权与多租户
+## 🔐 鉴权与知识库隔离
 
 - **强制鉴权**：除 `/auth/*`、`/health`、`/` 外所有业务接口需 `Authorization: Bearer <JWT>`；未带/无效 token → 401
 - **KB 归属**：新建 KB 归属创建者（私有）；存量无主 KB 为公共库。私有库的读/写/删/上传/检索一律仅 owner，越权 → 403
-- **tenant 贯通**：tenant_id 从 JWT → users 表 → 检索过滤/入库/缓存世代全链路服务端取值，请求体字段被忽略（防跨租户伪造）
+- **检索范围收敛**：显式 `kb_ids` 逐个校验（防枚举越权）；未选库时服务端解析为「公共库+本人私有库」显式列表再下推——检索永远不会跨越到他人私有库
+- **限流**：登录按 (邮箱, IP) 滑动窗口限失败次数，注册按 IP 限频（阈值可配，见 .env.example）
 - **缓存隔离**：查询结果缓存键含 user_id，不同用户同问题不复用缓存
 
 ## 🧪 评测与消融
@@ -155,6 +175,11 @@ curl -X POST http://localhost:8000/api/v1/query \
 | 不可答负样本诚实降级 | — | — | — | **10/10** 满格（不编造引用） |
 
 > **诚实口径**：以上数字来自自建 golden v3 评测集（62问×48文档+10不可答），非公开学术基准；judge 为独立异模型评分，trial 记录全量入档，跨窗口 rerank 分数漂移已识别并防御（窗口指纹/熔断/自愈重试）。
+
+**golden v4/v5 更新**（口径与 v3 不混用，详见 [baseline.md](docs/trials/baseline.md)）：
+v4（100问×48文档+18不可答）控制组 judge_answer **0.894**、诚实降级 **18/18**、kb 首查 p50 9.9s；
+v5（v4 + 20 个带指代的多轮问 = 120问）多轮 judge_answer **0.950**、不可答重验 18/18。
+另有 reranker A/B 定论入档：Qwen3-Reranker-4B 检索召回更优但击穿拒答防线（18/18→17/18），最终采用「Qwen 排序 + bge 分数拒答门控」双模型集成（可选开，默认关）。
 
 复现评测：
 
@@ -215,10 +240,12 @@ DeepRAG/
 - [x] CRAG 自纠闭环（改写重检索 / 反馈重生成 / 阈值拒答校准）
 - [x] 混合检索消融定案（sparse 权重扫参，结论入档）
 - [x] 独立 judge 评测 + 不可答负样本 + 断点续跑评测基建
-- [x] 多租户最小安全版（JWT 强制鉴权 + KB 归属 + tenant 贯通 + 缓存隔离）
-- [ ] **精排侧优化**：剩余口语问缺口的失败签名已定位为 cross-encoder 打分瓶颈（文档在候选池但得分<0.30）→ 本地 reranker / 分问阈值校准
+- [x] 安全加固（检索范围服务端收敛 + JWT fail-fast + 登录/注册限流，20261204）
+- [ ] **MCP server**：把知识库检索暴露为 MCP 工具，接入 Claude Code / Cursor 等 Agent 当知识后端
+- [ ] **部署体验**：应用层 Dockerfile + 全栈 compose 一条命令起全套；本地磁盘/MinIO 存储后端（摆脱阿里云 OSS 强依赖）；启动即灌演示语料
+- [ ] 精排侧优化：剩余口语问缺口已定位为 cross-encoder 打分瓶颈（文档在候选池但得分<0.30）→ 本地 reranker / 分问阈值校准
 - [ ] 长期记忆质量 A/B 重评（代码保留，默认关断）
-- [ ] Agent 规划与工具深度优化
+- [ ] 英文界面 (i18n) + 公开长文档基准上的可对比评测
 
 ## 📚 文档
 

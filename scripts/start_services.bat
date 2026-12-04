@@ -1,19 +1,9 @@
 @echo off
-REM 启动DeepRAG服务
+REM 启动DeepRAG后端(Windows)
+REM 入库流水线为API进程内异步(BackgroundTasks), 无需单独Worker; 前端建议用项目根 start.sh 或另开终端 cd web ^&^& npm run dev
 
-echo Starting DeepRAG services...
+echo Starting DeepRAG API...
 
-REM 启动API
-start /B python -m apps.api.main
+python -m apps.api.main
 
-REM 等待API启动
-timeout /t 3 /nobreak >nul
-
-REM 启动Celery Worker
-start /B celery -A apps.worker.ingestion worker -l info
-
-echo Services started:
-echo   - API: http://localhost:8000
-echo   - Celery Worker: running
-echo.
-echo Press Ctrl+C to stop all services
+echo API stopped.
