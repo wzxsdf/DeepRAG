@@ -11,6 +11,7 @@ from .query import router as query_router
 from .auth import router as auth_router
 from .monitor import router as monitor_router
 from .conversations import router as conversations_router
+from .uploads_local import router as uploads_local_router
 
 setup_logging()  # ponytail: 尽早配置structlog(任何log前)
 app = FastAPI(
@@ -83,6 +84,7 @@ app.include_router(conversations_router)
 app.include_router(documents_router)
 app.include_router(kb_router)
 app.include_router(query_router)
+app.include_router(uploads_local_router)  # ponytail: local存储后端的预签名承接(OSS模式下各路由404)
 
 
 @app.get("/")

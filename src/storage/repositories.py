@@ -209,6 +209,12 @@ class DocumentRepository:
         r = await self._m.fetchrow("SELECT COUNT(*) AS c FROM documents WHERE deleted_at IS NULL")
         return (r or {}).get("c", 0)
 
+    async def count_active_by_kb(self, kb_id: str) -> int:
+        """指定KB下的可见文档数(SEED_DEMO判断default库是否为空, 为空才灌演示语料)."""
+        r = await self._m.fetchrow(
+            "SELECT COUNT(*) AS c FROM documents WHERE kb_id=%s AND deleted_at IS NULL", kb_id)
+        return (r or {}).get("c", 0)
+
 
     async def get_active_version_ids(
         self,

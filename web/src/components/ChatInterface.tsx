@@ -259,11 +259,11 @@ function AssistantBubble({ message }: { message: ChatMessage }) {
   );
 }
 
-// 欢迎屏建议卡片
+// 欢迎屏建议卡片(prompt全部被演示语料覆盖; 第三张卡演示知识库答不上时的诚实降级——项目的招牌特性)
 const SUGGESTIONS = [
-  { icon: Wrench, title: '技术介绍', desc: '了解DeepRAG技术栈', prompt: 'DeepRAG的检索层用了什么技术？' },
-  { icon: BookOpen, title: '使用指南', desc: '学习知识库操作', prompt: '如何使用知识库功能？' },
-  { icon: Compass, title: '功能概览', desc: '探索系统功能', prompt: '系统支持哪些功能？' },
+  { icon: Wrench, title: '知识库问答', desc: '看CRAG检索-校验-引用全流程', prompt: 'DeepRAG用什么框架构建状态机？' },
+  { icon: BookOpen, title: '跨文档关联', desc: '多主题联合推理', prompt: '存向量的系统和编码向量的模型怎么协作？' },
+  { icon: Compass, title: '诚实降级', desc: '知识库答不上时不硬答', prompt: '2026年诺贝尔文学奖颁给了谁？' },
 ];
 
 // 对话模式(与后端QueryRequest.mode对齐): quick走工具agent / kb走检索链路 / agent智能路由
@@ -394,10 +394,12 @@ export function ChatInterface() {
   }, [messages, scrollToBottom]);
 
   // 处理发送消息: 走带鉴权的streamQuery, step/thought事件实时进执行时间轴, token逐字追加
-  const handleSendMessage = async () => {
-    if (!currentInput.trim() || isLoading || isStreaming) return;
+  // override: 欢迎屏卡片一键发送(直接指定问题与kb模式, 不经输入框)
+  const handleSendMessage = async (override?: { text?: string; mode?: ChatMode }) => {
+    const question = (override?.text ?? currentInput).trim();
+    const sendMode = override?.mode ?? mode;
+    if (!question || isLoading || isStreaming) return;
 
-    const question = currentInput.trim();
     setCurrentInput('');
     setLoading(true);
     setStreaming(true);
@@ -416,9 +418,9 @@ export function ChatInterface() {
         {
           question,
           conversation_id: currentSessionId || undefined,
-          mode,
+          mode: sendMode,
           // 仅知识库模式携带勾选范围(空=全部可见库, 后端逐个校验可见性)
-          ...(mode === 'kb' && selectedKbIds.length > 0 ? { kb_ids: selectedKbIds } : {})
+          ...(sendMode === 'kb' && selectedKbIds.length > 0 ? { kb_ids: selectedKbIds } : {})
         },
         (s) =>
           appendTrace(assistantId, { kind: 'step', node: s.node, title: s.title, detail: s.detail }),
@@ -561,7 +563,12 @@ export function ChatInterface() {
                       initial={{ opacity: 0, y: 8 }}
                       animate={{ opacity: 1, y: 0 }}
                       transition={{ delay: 0.15 + i * 0.06, duration: 0.3 }}
-                      onClick={() => setCurrentInput(s.prompt)}
+                      onClick={() => {
+                        // 一键演示: 切kb模式(持久化)并直接发送, 不经输入框
+                        setMode('kb');
+                        localStorage.setItem('chat-mode', 'kb');
+                        handleSendMessage({ text: s.prompt, mode: 'kb' });
+                      }}
                       className="group overflow-hidden rounded-lg border border-border bg-card p-4 text-left transition-all hover:-translate-y-1 hover:border-primary/40 hover:shadow-lg"
                     >
                       <div className="-mx-4 -mt-4 mb-4 h-1 rounded-t-lg bg-gradient-to-r from-indigo-500 to-violet-500 opacity-50 transition-opacity group-hover:opacity-100" />
@@ -732,7 +739,7 @@ export function ChatInterface() {
                 </Button>
               ) : (
                 <Button
-                  onClick={handleSendMessage}
+                  onClick={() => handleSendMessage()}
                   disabled={!currentInput.trim()}
                   variant="gradient"
                   size="icon"

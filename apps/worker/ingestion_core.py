@@ -117,14 +117,10 @@ def _extract_pdf_texts(pdf_data: bytes) -> List[Dict]:
 async def parse_document_from_oss(version_id: str, oss_key: str) -> Dict:
     """从OSS解析文档(PyMuPDF, 保留页码+段落块). Docling因Win中文路径编码bug弃用.
     ponytail: fitz解析是同步CPU密集操作, to_thread包裹避免阻塞API事件循环(评审修复20261126)."""
-    from src.storage.oss import OssStore
+    from src.core.config import get_settings
+    from src.storage.factory import build_object_store
 
-    oss_store = OssStore(
-        endpoint=os.getenv("OSS_ENDPOINT"),
-        bucket=os.getenv("OSS_BUCKET"),
-        access_key_id=os.getenv("OSS_ACCESS_KEY_ID"),
-        access_key_secret=os.getenv("OSS_ACCESS_KEY_SECRET"),
-    )
+    oss_store = build_object_store(get_settings())
     pdf_data = await oss_store.get(oss_key)
     texts = await asyncio.to_thread(_extract_pdf_texts, pdf_data)
 
@@ -138,18 +134,14 @@ async def index_chunks_to_qdrant(version_id: str, parsed_key: str, kb_id: str = 
     """切分+向量化+写Qdrant+写MySQL. kb_id/tenant_id/document_id写入chunk payload供检索过滤+按文档删除.
     ponytail: tenant_id原写死"default"(20261204修复) — 现由ingest_document从JWT→users表贯通传入(当前注册
     仍固定default租户, 传参是为未来真租户分配时入库/检索口径一致, 检索侧已按tenant过滤)."""
-    from src.storage.oss import OssStore
+    from src.core.config import get_settings
+    from src.storage.factory import build_object_store
     from src.storage.qdrant_store import QdrantWriter
     from src.storage.mysql import MySQLStore
     from src.storage.repositories import ChunkRepository
 
-    # 读解析产物
-    oss_store = OssStore(
-        endpoint=os.getenv("OSS_ENDPOINT"),
-        bucket=os.getenv("OSS_BUCKET"),
-        access_key_id=os.getenv("OSS_ACCESS_KEY_ID"),
-        access_key_secret=os.getenv("OSS_ACCESS_KEY_SECRET"),
-    )
+    # 读解析产物(对象存储按STORAGE_BACKEND装配, 原手搭OssStore已收口)
+    oss_store = build_object_store(get_settings())
     parsed_data = await oss_store.get(parsed_key)
     parsed_content = parsed_data.decode()
 

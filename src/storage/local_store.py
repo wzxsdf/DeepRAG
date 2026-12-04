@@ -1,0 +1,112 @@
+# ponytail: 本地磁盘对象存储(20261204) — ObjectStore协议的零云依赖实现, 拆掉阿里云OSS硬依赖。
+# 预签名语义承接: OSS的presign是"签名URL直传/直下"; local后端由API自托管同构路由承接
+# (apps/api/uploads_local.py), 用HMAC(JWT_SECRET, op|key|exp)签名, 前端上传/预览代码零改动。
+# 磁盘IO与OSS同样包asyncio.to_thread, 不阻塞事件循环。
+
+import asyncio
+import hashlib
+import hmac
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+from .protocol import ObjectMeta, PresignedUpload
+
+# 允许经签名路由访问的key前缀(与OssStore实际使用的key布局一致; presign_upload只产raw/)
+ALLOWED_KEY_PREFIXES = ("raw/", "parsed/", "chunks/", "parent_chunks/")
+
+
+def object_key_allowed(key: str) -> bool:
+    """key白名单校验: 必须命中已知布局前缀, 且无路径穿越(仅ASCII/无..//反斜杠)."""
+    if not key or not key.startswith(ALLOWED_KEY_PREFIXES):
+        return False
+    if ".." in key or "\\" in key or key != key.strip() or not key.isascii():
+        return False
+    return True
+
+
+def sign_object_key(secret: str, op: str, key: str, exp: int) -> str:
+    """HMAC-SHA256(secret, f"{op}|{key}|{exp}") — 签名绑定操作/对象/过期时刻."""
+    msg = f"{op}|{key}|{exp}".encode()
+    return hmac.new(secret.encode(), msg, hashlib.sha256).hexdigest()
+
+
+def verify_object_key_signature(secret: str, op: str, key: str, exp: int, sig: str) -> bool:
+    """验签+过期检查; constant-time比较防时序侧信道."""
+    if exp <= 0 or int(time.time()) > exp or not sig:
+        return False
+    expected = sign_object_key(secret, op, key, exp)
+    return hmac.compare_digest(expected, sig)
+
+
+class LocalObjectStore:
+    """磁盘版ObjectStore: 与OssStore同接口(含presign/delete_by_prefix), 目录布局即key布局."""
+
+    def __init__(self, base_dir: str = "data/objects", base_url: str = "http://localhost:8000",
+                 secret: str = "", expires: int = 3600):
+        self.base_dir = Path(base_dir)
+        self.base_url = base_url.rstrip("/")
+        self.secret = secret
+        self.expires = expires
+
+    # ---------- 内部: 路径解析(校验后落盘, 拒绝穿越) ----------
+    def _resolve(self, key: str) -> Path:
+        if not object_key_allowed(key):
+            raise ValueError(f"非法对象key: {key!r}")
+        path = (self.base_dir / key).resolve()
+        if self.base_dir.resolve() not in path.parents:
+            raise ValueError(f"对象key越界: {key!r}")
+        return path
+
+    # ---------- ObjectStore协议 ----------
+    async def presign_upload(self, key: str, expires: int | None = None) -> PresignedUpload:
+        exp = int(time.time()) + (expires or self.expires)
+        sig = sign_object_key(self.secret, "PUT", key, exp)
+        url = f"{self.base_url}/api/v1/uploads/local/{quote(key, safe='/')}?exp={exp}&sig={sig}"
+        return PresignedUpload(url=url, key=key, headers={})
+
+    async def put(self, key: str, data: bytes) -> ObjectMeta:
+        def _put() -> ObjectMeta:
+            path = self._resolve(key)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            return ObjectMeta(key=key, size=len(data),
+                              etag=hashlib.sha256(data).hexdigest())
+        return await asyncio.to_thread(_put)
+
+    async def get(self, key: str) -> bytes:
+        def _get() -> bytes:
+            path = self._resolve(key)
+            if not path.is_file():
+                raise FileNotFoundError(key)
+            return path.read_bytes()
+        return await asyncio.to_thread(_get)
+
+    async def presign_get(self, key: str, expires: int | None = None) -> str:
+        exp = int(time.time()) + (expires or self.expires)
+        sig = sign_object_key(self.secret, "GET", key, exp)
+        return f"{self.base_url}/api/v1/uploads/local/{quote(key, safe='/')}?exp={exp}&sig={sig}"
+
+    async def delete(self, key: str):
+        def _delete() -> None:
+            path = self._resolve(key)
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass  # 幂等(与OssStore.NoSuchKey静默一致)
+        await asyncio.to_thread(_delete)
+
+    async def delete_by_prefix(self, prefix: str):
+        def _delete_prefix() -> None:
+            root = self.base_dir.resolve()
+            target = (root / prefix).resolve()
+            if root not in target.parents and target != root:
+                raise ValueError(f"前缀越界: {prefix!r}")
+            if not target.exists():
+                return
+            if target.is_dir():
+                import shutil
+                shutil.rmtree(target, ignore_errors=True)
+            else:
+                target.unlink()
+        await asyncio.to_thread(_delete_prefix)

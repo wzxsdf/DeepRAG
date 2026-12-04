@@ -72,6 +72,19 @@ class Settings(BaseSettings):
     # CORS允许来源(逗号分隔; 原写死localhost于main.py, 部署到其他域名必须改代码)
     api_cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
 
+    # --- 对象存储(20261204: 新增local后端, 拆掉阿里云OSS硬依赖) ---
+    # oss=阿里云OSS(原唯一选项) | local=本地磁盘(零云账号可跑; 预签名语义由API自托管的签名路由承接)
+    storage_backend: str = "oss"
+    # local后端: 对象落盘目录(容器内挂volume, 如/data/objects)
+    local_storage_dir: str = "data/objects"
+    # local后端: 预签名URL的绝对基地址(前端XHR PUT/新标签预览直达API; 与API端口映射一致)
+    local_storage_base_url: str = "http://localhost:8000"
+    # local后端: 单文件上传上限MB
+    local_upload_max_mb: int = 100
+
+    # --- 演示语料(20261204: 首启自动灌入golden语料到default库, 让用户上传前就能看到CRAG全过程) ---
+    seed_demo: bool = False
+
     # --- JWT(鉴权; 20261204安全修复: 未配置时API启动即失败, 不再静默回落公开默认密钥) ---
     jwt_secret: str = ""
 

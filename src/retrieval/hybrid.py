@@ -7,7 +7,6 @@ from dotenv import load_dotenv
 from src.storage.protocol import RetrievalFilter, RetrievedDocument
 from src.storage.qdrant_store import QdrantWriter
 from src.storage.mysql import MySQLStore
-from src.storage.oss import OssStore
 from src.retrieval.embedder import embed_query
 from src.core.config import get_settings
 
@@ -21,7 +20,9 @@ class HybridRetriever:
         # ponytail: 阶段5 — 存储实例注入(依赖倒置, lifespan建共享实例); None则settings兜底(兼容scripts)
         self._settings = settings or get_settings()
         self.qdrant = qdrant or QdrantWriter(cfg=self._settings.qdrant_cfg)
-        self.oss = oss or OssStore(cfg=self._settings.oss_cfg)
+        # ponytail: oss兜底走工厂(20261204, 按STORAGE_BACKEND装配); 原硬绑OssStore在local后端下错误
+        from src.storage.factory import build_object_store
+        self.oss = oss or build_object_store(self._settings)
         self._mysql_store = mysql or MySQLStore(cfg=self._settings.mysql_cfg)
         self._resolve_active_versions = resolve_active_versions
 

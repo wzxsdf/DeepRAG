@@ -10,7 +10,7 @@ from fastapi import FastAPI, Request, Depends
 from src.core.config import Settings, get_settings
 from src.storage.mysql import MySQLStore
 from src.storage.qdrant_store import QdrantWriter
-from src.storage.oss import OssStore
+from src.storage.factory import build_object_store
 from src.retrieval.hybrid import HybridRetriever
 from src.agents.graph import build_graph
 from src.core.llm import ModelGateway, get_gateway
@@ -24,7 +24,7 @@ class AppResources:
     settings: Settings
     mysql: MySQLStore      # 共享连接池(不再每端点 connect/close)
     qdrant: QdrantWriter
-    oss: OssStore
+    oss: Any               # 对象存储(20261204: OssStore|LocalObjectStore, 按STORAGE_BACKEND装配)
     gateway: ModelGateway  # 统一LLM入口(实例=get_gateway()单例, 与agents/llm.py同源; langfuse trace)
     retriever: HybridRetriever
     graph: Any             # compiled langgraph
@@ -59,7 +59,7 @@ async def lifespan(app: FastAPI):
     await KBRepository(mysql).ensure_schema()  # P3: knowledge_bases补owner_id列(幂等)
     await DocumentRepository(mysql).ensure_schema()  # 架构优化③: documents/versions/chunks幂等补索引
     qdrant = QdrantWriter(cfg=s.qdrant_cfg)
-    oss = OssStore(cfg=s.oss_cfg)
+    oss = build_object_store(s)  # ponytail: 按STORAGE_BACKEND装配(oss|local), 不再硬绑OssStore
     gateway = get_gateway()  # ponytail: 阶段2 — 启动触发ModelGateway初始化(缓存预热+langfuse handler+日志), 与agents/llm.py共用单例
     # ponytail: 阶段5 — retriever注入共享实例(不再retriever内重复new)
     retriever = HybridRetriever(qdrant=qdrant, oss=oss, mysql=mysql, settings=s)
@@ -84,6 +84,10 @@ async def lifespan(app: FastAPI):
     consolidate_task = None
     if consolidator is not None and s.memory_consolidate_interval > 0:
         consolidate_task = asyncio.create_task(_consolidate_loop(consolidator, s.memory_consolidate_interval))
+    # ponytail: C(20261204) — SEED_DEMO=true时后台灌入golden演示语料到default库(不阻塞启动; 库非空则跳过)
+    seed_task = None
+    if s.seed_demo:
+        seed_task = asyncio.create_task(_seed_demo_task(mysql, qdrant, oss, s))
     app.state.resources = AppResources(
         settings=s, mysql=mysql, qdrant=qdrant, oss=oss, gateway=gateway,
         retriever=retriever, graph=build_graph(retriever, memory_store=long_term_store, fact_store=fact_store,
@@ -92,11 +96,25 @@ async def lifespan(app: FastAPI):
         fact_store=fact_store, memory_writer=memory_writer, memory_queue=memory_queue, consolidator=consolidator,
     )
     yield
+    if seed_task is not None:
+        seed_task.cancel()  # ponytail: 关停演示语料灌入(未完成即停)
     if consolidate_task is not None:
         consolidate_task.cancel()  # ponytail: 关停后台整合任务
     if write_task is not None:
         write_task.cancel()  # ponytail: 关停写队列消费worker
     await mysql.close()
+
+
+async def _seed_demo_task(mysql, qdrant, oss, settings: Settings):
+    """演示语料灌入(后台一次性): default库为空时灌golden语料, 失败只告警不拖垮API."""
+    from src.core.logging import log
+    try:
+        from apps.worker.seed_demo import seed_demo_if_empty
+        await seed_demo_if_empty(mysql, qdrant, oss, settings)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        log.warning("seed_demo_failed", error=type(e).__name__, msg=str(e))
 
 
 async def _write_consume_loop(queue, writer, interval: int):
@@ -201,7 +219,8 @@ def get_qdrant(res: AppResources = Depends(get_resources)) -> QdrantWriter:
     return res.qdrant
 
 
-def get_oss(res: AppResources = Depends(get_resources)) -> OssStore:
+def get_oss(res: AppResources = Depends(get_resources)):
+    """对象存储(OssStore|LocalObjectStore, 按STORAGE_BACKEND装配)."""
     return res.oss
 
 
