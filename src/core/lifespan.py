@@ -36,10 +36,21 @@ class AppResources:
     consolidator: Any = None     # 记忆整合器(P3); None=未启用(整合跳过)
 
 
+def _ensure_jwt_secret(s: Settings):
+    """JWT密钥fail-fast(20261204安全修复): JWT_SECRET未配置时拒绝启动。
+    旧行为静默回落src/security/auth.py里的公开开发默认值 — 任何拿到源码的人都能伪造任意用户token。
+    单测/脚本不经过lifespan, auth.py的开发兜底仅限这些非服务场景。"""
+    if not s.jwt_secret:
+        raise RuntimeError(
+            "JWT_SECRET 未配置: 拒绝使用公开默认密钥启动。请在 .env 设置 JWT_SECRET"
+            "(生成: python -c \"import secrets; print(secrets.token_urlsafe(48))\")")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # ponytail: 启动建共享resources(mysql建池一次); 停止关池
     s = get_settings()
+    _ensure_jwt_secret(s)
     mysql = MySQLStore(cfg=s.mysql_cfg)
     await mysql.connect()
     # ponytail: 阶段4 — 启动收敛运行时DDL(users补name/password_hash列 + conversation_messages建表), 替代路由每次_ensure_*

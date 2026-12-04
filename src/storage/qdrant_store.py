@@ -23,9 +23,11 @@ def _normalize_host(host: str) -> str:
 
 class QdrantWriter:
     def __init__(self, cfg: QdrantCfg | None = None, host: str = "http://localhost", port: int = 6333,
-                 api_key: str = "", collection_name: str | None = None, timeout: float | None = None):
+                 api_key: str = "", collection_name: str | None = None, timeout: float | None = None,
+                 vector_size: int = 1024):
         if cfg is not None:  # ponytail: cfg注入(阶段1), 旧kwargs向后兼容
             host, port, api_key = cfg.host, cfg.port, cfg.api_key
+            vector_size = cfg.vector_size  # ponytail: 建集合维度接settings.embedding_dimensions(原写死1024)
         # ponytail: collection贯通 — cfg.collection_name(env QDRANT_COLLECTION_NAME)生效;
         # 显式kwargs(eval隔离集合create_eval_writer)优先; 什么都没给落默认"chunks"(历史生产集合)
         if collection_name is None:
@@ -37,6 +39,7 @@ class QdrantWriter:
         self.client = QdrantClient(url=f"{_normalize_host(host)}:{port}", api_key=api_key or None,
                                    timeout=timeout)
         self.collection_name = collection_name
+        self.vector_size = vector_size
 
     @staticmethod
     def _build_filter(
@@ -66,7 +69,7 @@ class QdrantWriter:
         if not self.client.collection_exists(self.collection_name):
             self.client.create_collection(
                 collection_name=self.collection_name,
-                vectors_config={"dense": VectorParams(size=1024, distance=Distance.COSINE)},
+                vectors_config={"dense": VectorParams(size=self.vector_size, distance=Distance.COSINE)},
                 sparse_vectors_config={"sparse": SparseVectorParams(modifier=Modifier.IDF)},
             )
 

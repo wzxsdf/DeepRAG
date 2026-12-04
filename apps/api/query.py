@@ -17,10 +17,25 @@ from src.cache import get_hybrid_cache
 router = APIRouter(prefix="/api/v1", tags=["query"])
 
 
-async def _ensure_kbs_readable(kb_ids: list[str] | None, user_id: str, mysql: MySQLStore):
-    """P3: 请求里的kb_ids逐个校验可见性 — 私有库非owner→403, 防枚举他人kb_id越权检索."""
-    for kb_id in (kb_ids or []):
-        ensure_kb_readable(await KBRepository(mysql).get(kb_id), user_id)
+# ponytail: 检索范围哨兵 — 用户没有任何可见知识库时占位kb_ids, 保证Qdrant过滤必落空
+# (MatchAny无匹配点), 而不是退化成"不限库检索全租户"。不能传[]: graph节点把[]当None(不限)处理。
+NO_VISIBLE_KB_SENTINEL = "__no_visible_kb__"
+
+
+async def _resolve_query_kb_ids(kb_ids: list[str] | None, user_id: str, mysql: MySQLStore) -> list[str]:
+    """解析本次查询的检索范围(安全边界, 20261204修复):
+
+    - 显式传kb_ids: 逐个校验可见性(私有库非owner→403, 防枚举他人kb_id越权检索), 原样下推;
+    - 未传/空(旧语义"不限"): 服务端解析为"公共库+本人私有库"的显式id列表再下推。
+      修复前空列表直通graph→检索层按tenant过滤, 而全部用户/入库payload的tenant都是"default",
+      等于检索到所有用户的私有库内容(owner_id只在列表接口生效, 检索层从未按owner过滤)。
+    """
+    if kb_ids:
+        for kb_id in kb_ids:
+            ensure_kb_readable(await KBRepository(mysql).get(kb_id), user_id)
+        return list(kb_ids)
+    visible = await KBRepository(mysql).list_visible_ids(user_id)
+    return visible or [NO_VISIBLE_KB_SENTINEL]
 
 
 async def _load_history(mysql, conv_id, user_id: str | None = None):
@@ -142,14 +157,15 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
     user_id = user["user_id"]
     tenant_id = user["tenant_id"]
     history = await _manage_history(memory_manager, await _load_history(mysql, conv_id, user_id))
-    await _ensure_kbs_readable(req.kb_ids, user_id, mysql)
+    # P0修复(20261204): 空kb_ids不再直通"不限库", 服务端解析为可见库显式列表(含哨兵兜底)
+    resolved_kb_ids = await _resolve_query_kb_ids(req.kb_ids, user_id, mysql)
 
     # ponytail: 缓存检查 - 先尝试从缓存获取结果(仅非多轮的首问走缓存, 多轮带conversation_id不缓存)
     cache = get_hybrid_cache()
     cache_filters = {
         "tenant_id": tenant_id,
         "user_id": user_id,  # P3: 答案缓存按用户隔离(不同用户同问题不复用)
-        "kb_ids": req.kb_ids or [],
+        "kb_ids": resolved_kb_ids,  # 按生效范围作缓存键(显式选择与解析出的等价范围可共享)
         "mode": req.mode
     }
     if not req.conversation_id:  # ponytail: 多轮对话不缓存(上下文相关, 缓存易错)
@@ -171,7 +187,7 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
     values = await graph.ainvoke(
         {"question": req.question, "query": req.question, "tenant_id": tenant_id,
          "retry_count": 0, "documents": [], "search_decision": "", "generation": "", "verification": None,
-         "conversation_history": history, "kb_ids": req.kb_ids or [], "intent": "", "source": "",
+         "conversation_history": history, "kb_ids": resolved_kb_ids, "intent": "", "source": "",
          "mode": req.mode, "safety": "allow", "user_id": user_id, "memory_context": ""}, config=cfg)
     await _persist(mysql, conv_id, user_id, req.question, values.get("generation", ""))
 
@@ -211,7 +227,7 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
     user_id = user["user_id"]
     tenant_id = user["tenant_id"]
     history = await _manage_history(memory_manager, await _load_history(mysql, conv_id, user_id))
-    await _ensure_kbs_readable(req.kb_ids, user_id, mysql)
+    resolved_kb_ids = await _resolve_query_kb_ids(req.kb_ids, user_id, mysql)
     cfg = {"configurable": {"thread_id": conv_id}}  # ponytail: P0 checkpoint修复 — 复用conversation_id
 
     async def event_gen():
@@ -221,7 +237,7 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
         async for mode, data in graph.astream(
             {"question": req.question, "query": req.question, "tenant_id": tenant_id,
              "retry_count": 0, "documents": [], "search_decision": "", "generation": "", "verification": None,
-             "conversation_history": history, "kb_ids": req.kb_ids or [], "intent": "", "source": "",
+             "conversation_history": history, "kb_ids": resolved_kb_ids, "intent": "", "source": "",
              "mode": req.mode, "safety": "allow", "user_id": user_id, "memory_context": ""},
             config=cfg, stream_mode=["updates", "custom"]):
             if mode == "custom":

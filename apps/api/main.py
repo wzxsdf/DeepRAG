@@ -58,9 +58,12 @@ app = FastAPI(
     ],
     lifespan=lifespan
 )
-# ponytail: CORS允许前端(Vite默认5173)跨域调用
+# ponytail: CORS允许来源配置化(20261204, env API_CORS_ORIGINS逗号分隔) — 原写死localhost, 前端部署到
+# 任何其他域名都需要改代码。allow_credentials=True要求来源显式列出(不能通配*)
+from src.core.config import get_settings
+_cors_origins = [o.strip() for o in get_settings().api_cors_origins.split(",") if o.strip()]
 app.add_middleware(CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000"],
+    allow_origins=_cors_origins or ["http://localhost:5173"],
     allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 

@@ -88,6 +88,14 @@ class KBRepository:
         return [KBWithCount(id=r["id"], name=r["name"], doc_count=r["doc_count"], created_at=r["created_at"])
                 for r in rows]
 
+    async def list_visible_ids(self, user_id: str) -> list[str]:
+        """当前用户可见的KB id列表(公共库+本人私有库, 过滤已软删). 与list_with_doc_count同一归属口径,
+        供/query在请求未显式限定kb_ids时服务端解析检索范围(修复: 空kb_ids曾直通检索全租户含他人私有库)."""
+        rows = await self._m.fetch(
+            "SELECT id FROM knowledge_bases WHERE deleted_at IS NULL AND (owner_id IS NULL OR owner_id=%s)",
+            user_id)
+        return [r["id"] for r in rows]
+
     async def get(self, kb_id: str) -> KnowledgeBase | None:
         r = await self._m.fetchrow("SELECT * FROM knowledge_bases WHERE id=%s AND deleted_at IS NULL", kb_id)
         if not r:

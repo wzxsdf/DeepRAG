@@ -133,8 +133,11 @@ async def parse_document_from_oss(version_id: str, oss_key: str) -> Dict:
     await oss_store.put(parsed_key, parsed_content.encode())
     return {"version_id": version_id, "status": "parsed", "parsed_key": parsed_key}
 
-async def index_chunks_to_qdrant(version_id: str, parsed_key: str, kb_id: str = "default", document_id: str = "") -> Dict:
-    """切分+向量化+写Qdrant+写PG. kb_id/document_id写入chunk payload供多KB检索过滤+按文档删除."""
+async def index_chunks_to_qdrant(version_id: str, parsed_key: str, kb_id: str = "default", document_id: str = "",
+                                 tenant_id: str = "default") -> Dict:
+    """切分+向量化+写Qdrant+写MySQL. kb_id/tenant_id/document_id写入chunk payload供检索过滤+按文档删除.
+    ponytail: tenant_id原写死"default"(20261204修复) — 现由ingest_document从JWT→users表贯通传入(当前注册
+    仍固定default租户, 传参是为未来真租户分配时入库/检索口径一致, 检索侧已按tenant过滤)."""
     from src.storage.oss import OssStore
     from src.storage.qdrant_store import QdrantWriter
     from src.storage.mysql import MySQLStore
@@ -170,7 +173,7 @@ async def index_chunks_to_qdrant(version_id: str, parsed_key: str, kb_id: str = 
             "dense_vector": chunk["dense_vector"],
             "sparse_text": chunk["sparse_text"],
             "payload": {
-                "tenant_id": "default",
+                "tenant_id": tenant_id,
                 "kb_id": kb_id,
                 "document_id": document_id or version_id,  # ponytail: 真document_id(修原误写version_id的bug); 兜底version_id兼容旧调用
                 "version_id": version_id,

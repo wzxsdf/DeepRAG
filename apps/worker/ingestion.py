@@ -30,7 +30,8 @@ async def ingest_document(version_id: str, oss_key: str, kb_id: str = "default",
         await _update_status(version_id, "PARSING", "RUNNING", job_stage="PARSING")
         parsed = await parse_document_from_oss(version_id, oss_key)
         await _update_status(version_id, "INDEXING", "RUNNING", job_stage="INDEXING")
-        await index_chunks_to_qdrant(version_id, parsed["parsed_key"], kb_id=kb_id, document_id=document_id)
+        await index_chunks_to_qdrant(version_id, parsed["parsed_key"], kb_id=kb_id, document_id=document_id,
+                                     tenant_id=tenant_id)
         await _update_status(version_id, "INDEXED", "RUNNING", job_stage="INDEXED")
         from src.storage.mysql import MySQLStore
         from src.storage.repositories import DocumentRepository

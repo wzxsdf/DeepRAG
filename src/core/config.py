@@ -23,6 +23,7 @@ class QdrantCfg:
     port: int = 6333
     api_key: str = ""
     collection_name: str = "chunks"  # ponytail: 曾失联—env QDRANT_COLLECTION_NAME从未被消费, 生产集合默认落"chunks"
+    vector_size: int = 1024  # ponytail: 建集合维度接embedding_dimensions(原写死1024, 换嵌入模型必须改代码)
 
 
 @dataclass
@@ -68,6 +69,16 @@ class Settings(BaseSettings):
     # --- API ---
     api_host: str = "0.0.0.0"
     api_port: int = 8000
+    # CORS允许来源(逗号分隔; 原写死localhost于main.py, 部署到其他域名必须改代码)
+    api_cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
+
+    # --- JWT(鉴权; 20261204安全修复: 未配置时API启动即失败, 不再静默回落公开默认密钥) ---
+    jwt_secret: str = ""
+
+    # --- 登录/注册限流(20261204, 进程内滑动窗口; 防止公开部署后暴力破解/批量注册) ---
+    auth_login_max_fails: int = 5          # 窗口内同一(邮箱,IP)最大失败次数, 超限429
+    auth_login_window_seconds: int = 300   # 失败计数窗口秒
+    auth_register_max_per_hour: int = 20   # 同一IP每小时最大注册数
 
     # --- LLM 扁平key(chat走litellm/juaiapi, embed/rerank走embedding/siliconflow; 存储类+ModelGateway共用) ---
     litellm_base_url: str = ""
@@ -183,7 +194,8 @@ class Settings(BaseSettings):
     @property
     def qdrant_cfg(self) -> QdrantCfg:
         return QdrantCfg(host=self.qdrant_host, port=self.qdrant_port, api_key=self.qdrant_api_key,
-                         collection_name=self.qdrant_collection_name)
+                         collection_name=self.qdrant_collection_name,
+                         vector_size=self.embedding_dimensions)
 
     @property
     def oss_cfg(self) -> OSSCfg:
