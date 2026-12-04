@@ -35,3 +35,27 @@ jobs:
 
       - name: Unit tests
         run: python -m pytest tests -q
+
+  # 20261204: 前端生产构建(tsc+vite, 此前从未进CI) + 两个Dockerfile可构建性防腐化
+  web-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install deps
+        working-directory: web
+        run: npm ci
+      - name: Production build (tsc -b && vite build)
+        working-directory: web
+        run: npm run build
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        run: docker build -t deeprag-api .
+      - name: Build web image
+        run: docker build -t deeprag-web ./web

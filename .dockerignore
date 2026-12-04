@@ -1,0 +1,30 @@
+# 后端镜像构建上下文裁剪(镜像只装src/apps/pyproject)
+.git
+.env
+.env.*
+!.env.example
+.zcode/
+.claude/
+.spec-workflow/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# 不入后端镜像的目录
+web/
+docs/
+models/
+gui-test-screenshots/
+tests/
+scripts/
+deploy/
+data/
+*.md
+!README.md
+test_doc.pdf
+start.sh
+start.txt

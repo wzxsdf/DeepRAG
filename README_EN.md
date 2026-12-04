@@ -72,16 +72,28 @@ flowchart TB
 
 Prerequisites: Python 3.11+, Node.js 18+, Docker.
 
+### One-command full stack (recommended, no Alibaba account needed)
+
+```bash
+cp .env.example .env
+# fill LITELLM_* (LLM), EMBEDDING_API_KEY and JWT_SECRET (generate: python -c "import secrets; print(secrets.token_urlsafe(48))")
+docker compose -f docker-compose.full.yml up -d
+```
+
+Open **http://localhost:5173** and register. Defaults: `STORAGE_BACKEND=local` (disk-backed object storage, no OSS required) and `SEED_DEMO=true` (48 demo docs auto-seeded on first start — click a suggestion card on the welcome screen to watch the CRAG loop with citations).
+
+### Host dev mode
+
 ```bash
 docker compose up -d          # MySQL / Redis / Qdrant (ports mapped to host)
 python scripts/init_mysql.py  # schema
 pip install -e .              # backend
 cd web && npm install && cd .. # frontend
-cp .env.example .env          # fill OSS/LLM/embedding credentials; JWT_SECRET is REQUIRED (startup fails without it)
-bash start.sh                 # one command: API :8000 + web :5173 (or run `python -m apps.api.main` and `cd web && npm run dev` separately)
+cp .env.example .env          # JWT_SECRET is REQUIRED (startup fails without it)
+bash start.sh                 # one command: API :8000 + web :5173 (or run separately)
 ```
 
-Open **http://localhost:5173**, register and start asking. API docs at http://localhost:8000/docs .
+API docs at http://localhost:8000/docs .
 
 ## Screenshots
 
@@ -104,8 +116,8 @@ curl -X POST http://localhost:8000/api/v1/query \
 ## Roadmap
 
 - [x] Security hardening (server-side retrieval scoping + JWT fail-fast + auth rate limiting)
+- [x] **Deployment** (20261204): app-level Dockerfile + full-stack compose one-command up; local disk object storage backend (no OSS required); demo corpus seeded on first start (`SEED_DEMO=true`)
 - [ ] **MCP server**: expose KB retrieval as an MCP tool so agents (Claude Code / Cursor) can use DeepRAG as a knowledge backend
-- [ ] **Deployment**: app-level Dockerfile + full-stack compose one-command up; local/MinIO object storage backend (drop the Alibaba OSS hard dependency); demo corpus seeded on first start
 - [ ] Reranker-side optimization: the remaining colloquial-question gap is localized to cross-encoder scoring (docs retrieved but scored <0.30) → local reranker / per-question threshold calibration
 - [ ] Long-term memory A/B re-evaluation (code retained, off by default)
 - [ ] English UI (i18n) + comparable numbers on a public long-document benchmark

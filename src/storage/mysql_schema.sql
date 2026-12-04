@@ -98,6 +98,19 @@ CREATE TABLE IF NOT EXISTS messages (
     FOREIGN KEY (conversation_id) REFERENCES conversations(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 会话消息(运行时主用表; 20261204自包含化 — 原仅由ConversationRepository.ensure_schema运行时建,
+-- 导致本文件作为docker-entrypoint-initdb.d挂载时其上的CREATE INDEX因表不存在而使初始化失败)
+CREATE TABLE IF NOT EXISTS conversation_messages (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    conversation_id VARCHAR(64) NOT NULL,
+    user_id VARCHAR(50) DEFAULT 'default',
+    role VARCHAR(16) NOT NULL,
+    content TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_conv (conversation_id),
+    INDEX idx_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- 二级索引(架构优化③, 20261129): 所有非PK的WHERE/JOIN列全部无索引=全表扫, 数据量增长后线性劣化。
 -- 存量库由 repositories 的 ensure_indexes 幂等补建(SHOW INDEX→CREATE INDEX, MySQL无IF NOT EXISTS);
 -- 本文件供全新部署一次到位。

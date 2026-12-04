@@ -112,6 +112,18 @@ flowchart TB
 
 前置：Python 3.11+、Node.js 18+、Docker。
 
+### 方式一：Docker 全栈一键部署（推荐，无需阿里云账号）
+
+```bash
+cp .env.example .env            # Linux/macOS；Windows: copy .env.example .env
+# 编辑 .env：填 LITELLM_* (LLM)、EMBEDDING_API_KEY、JWT_SECRET(生成: python -c "import secrets; print(secrets.token_urlsafe(48))")
+docker compose -f docker-compose.full.yml up -d
+```
+
+打开 **http://localhost:5173** 注册即用——默认 `STORAGE_BACKEND=local`（本地磁盘对象存储，不依赖 OSS）+ `SEED_DEMO=true`（首次启动自动灌入 48 篇演示语料，欢迎页点示例问题即可看到 CRAG 检索 + 引用溯源全流程）。
+
+### 方式二：宿主机开发模式
+
 ```bash
 # 1. 起依赖服务 (MySQL / Redis / Qdrant, 端口已映射到宿主机)
 docker compose up -d
@@ -123,7 +135,7 @@ python scripts/init_mysql.py
 pip install -e .
 cd web && npm install && cd ..
 
-# 4. 配置 .env (填 OSS / LLM / embedding 凭据; JWT_SECRET 必填, 未配置API拒绝启动)
+# 4. 配置 .env (JWT_SECRET 必填, 未配置API拒绝启动)
 copy .env.example .env        # Linux/macOS: cp .env.example .env
 
 # 5. 启动 (二选一)
@@ -133,9 +145,9 @@ bash start.sh                 # 一键: 后端:8000 + 前端:5173, 合并日志,
 #   cd web && npm run dev     # 前端
 ```
 
-打开 **http://localhost:5173** 注册/登录即可使用；API 文档在 http://localhost:8000/docs 。
+两种方式入口都是 **http://localhost:5173**；API 文档在 http://localhost:8000/docs 。
 
-> .env 默认按"宿主机起 API"方式配置（localhost + compose 同款密码 `deeprag_dev`）；若 API 也跑在容器里，把 host 改回服务名 `mysql` / `redis` / `http://qdrant`。
+> .env 默认按"宿主机起 API"方式配置（localhost + compose 同款密码 `deeprag_dev`）；若 API 也跑在容器里，把 host 改回服务名 `mysql` / `redis` / `http://qdrant`（docker-compose.full.yml 已自动处理）。
 
 ## 📡 查询示例
 
@@ -241,8 +253,8 @@ DeepRAG/
 - [x] 混合检索消融定案（sparse 权重扫参，结论入档）
 - [x] 独立 judge 评测 + 不可答负样本 + 断点续跑评测基建
 - [x] 安全加固（检索范围服务端收敛 + JWT fail-fast + 登录/注册限流，20261204）
+- [x] **MCP 之外的部署体验**（20261204）：应用层 Dockerfile + 全栈 compose 一条命令起全套；本地磁盘对象存储后端（摆脱阿里云 OSS 强依赖）；`SEED_DEMO=true` 启动即灌演示语料
 - [ ] **MCP server**：把知识库检索暴露为 MCP 工具，接入 Claude Code / Cursor 等 Agent 当知识后端
-- [ ] **部署体验**：应用层 Dockerfile + 全栈 compose 一条命令起全套；本地磁盘/MinIO 存储后端（摆脱阿里云 OSS 强依赖）；启动即灌演示语料
 - [ ] 精排侧优化：剩余口语问缺口已定位为 cross-encoder 打分瓶颈（文档在候选池但得分<0.30）→ 本地 reranker / 分问阈值校准
 - [ ] 长期记忆质量 A/B 重评（代码保留，默认关断）
 - [ ] 英文界面 (i18n) + 公开长文档基准上的可对比评测
