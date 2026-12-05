@@ -95,6 +95,22 @@ bash start.sh                 # one command: API :8000 + web :5173 (or run separ
 
 API docs at http://localhost:8000/docs .
 
+### 🔌 MCP server: use DeepRAG as a knowledge backend for Claude Code / Cursor
+
+```bash
+pip install -e ".[mcp]"
+```
+
+Add to Claude Code (`.mcp.json`) or Cursor `mcpServers`:
+
+```json
+{ "deeprag": { "command": "deeprag-mcp", "env": { "DEEPRAG_MCP_TOKEN": "<JWT from /auth/login>" } } }
+```
+
+- **Three tools**: `kb_list` / `kb_search` (hybrid retrieval + cross-encoder rerank, no LLM call) / `kb_ask` (full CRAG answer with citations and a `kb_grounded` verification flag — honest degradation is reported via `source`)
+- Same security scope as the web app: public + own private KBs only; structured auth errors otherwise
+- Reads the same `.env` as the backend — zero extra config where the web app already runs
+
 ## Screenshots
 
 ![CRAG answer with execution trace and citations](docs/screenshots/chat_citation.png)
@@ -117,7 +133,7 @@ curl -X POST http://localhost:8000/api/v1/query \
 
 - [x] Security hardening (server-side retrieval scoping + JWT fail-fast + auth rate limiting)
 - [x] **Deployment** (20261204): app-level Dockerfile + full-stack compose one-command up; local disk object storage backend (no OSS required); demo corpus seeded on first start (`SEED_DEMO=true`)
-- [ ] **MCP server**: expose KB retrieval as an MCP tool so agents (Claude Code / Cursor) can use DeepRAG as a knowledge backend
+- [x] **MCP server** (20261206): `kb_list` / `kb_search` / `kb_ask`, plug-and-play with Claude Code / Cursor
 - [ ] Reranker-side optimization: the remaining colloquial-question gap is localized to cross-encoder scoring (docs retrieved but scored <0.30) → local reranker / per-question threshold calibration
 - [ ] Long-term memory A/B re-evaluation (code retained, off by default)
 - [ ] English UI (i18n) + comparable numbers on a public long-document benchmark

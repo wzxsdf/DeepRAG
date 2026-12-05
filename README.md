@@ -176,6 +176,22 @@ curl -X POST http://localhost:8000/api/v1/query \
 - **限流**：登录按 (邮箱, IP) 滑动窗口限失败次数，注册按 IP 限频（阈值可配，见 .env.example）
 - **缓存隔离**：查询结果缓存键含 user_id，不同用户同问题不复用缓存
 
+### 🔌 MCP Server：让 Claude Code / Cursor 把 DeepRAG 当知识后端
+
+```bash
+pip install -e ".[mcp]"        # mcp为可选依赖, 不污染主安装
+```
+
+在 Claude Code（`.mcp.json`）或 Cursor 的 `mcpServers` 里加三行：
+
+```json
+{ "deeprag": { "command": "deeprag-mcp", "env": { "DEEPRAG_MCP_TOKEN": "<后端/auth/login签发的JWT>" } } }
+```
+
+- **三个工具**：`kb_list`（列出可见知识库）/ `kb_search`（混合检索+Cross-Encoder精排，不调LLM、快）/ `kb_ask`（完整CRAG问答，答案自带引用与 `kb_grounded` 校验标记；非 grounded 的诚实降级会在 source 里注明）
+- **安全口径与Web端一致**：token用户只能检索"公共库+本人私有库"，越权/无token返回结构化错误
+- 环境读取与后端同一份 `.env`（MySQL/Qdrant/LLM/embedding），在能跑通Web端的环境里零额外配置
+
 ## 🧪 评测与消融
 
 | 配置 | R@1 | R@5 | nDCG@5 | 说明 |
@@ -254,7 +270,7 @@ DeepRAG/
 - [x] 独立 judge 评测 + 不可答负样本 + 断点续跑评测基建
 - [x] 安全加固（检索范围服务端收敛 + JWT fail-fast + 登录/注册限流，20261204）
 - [x] **MCP 之外的部署体验**（20261204）：应用层 Dockerfile + 全栈 compose 一条命令起全套；本地磁盘对象存储后端（摆脱阿里云 OSS 强依赖）；`SEED_DEMO=true` 启动即灌演示语料
-- [ ] **MCP server**：把知识库检索暴露为 MCP 工具，接入 Claude Code / Cursor 等 Agent 当知识后端
+- [x] **MCP server**（20261206）：`kb_list` / `kb_search` / `kb_ask` 三工具，Claude Code / Cursor 即插即用
 - [ ] 精排侧优化：剩余口语问缺口已定位为 cross-encoder 打分瓶颈（文档在候选池但得分<0.30）→ 本地 reranker / 分问阈值校准
 - [ ] 长期记忆质量 A/B 重评（代码保留，默认关断）
 - [ ] 英文界面 (i18n) + 公开长文档基准上的可对比评测

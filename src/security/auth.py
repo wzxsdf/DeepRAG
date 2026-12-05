@@ -9,9 +9,19 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 
 _pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-SECRET_KEY = os.getenv("JWT_SECRET", "deeprag-dev-secret-change-in-prod")
+_DEV_FALLBACK_SECRET = "deeprag-dev-secret-change-in-prod"  # 仅脚本/单测兜底; API启动时lifespan强制JWT_SECRET非空
 ALGORITHM = "HS256"
 TOKEN_EXPIRE_HOURS = 24
+
+
+def _jwt_secret() -> str:
+    """惰性读取(20261206修配置双轨): 原import时快照os.getenv, 跨进程使用(JWT签发与MCP server子进程
+    验签)时env不在的进程会静默回落公开默认密钥→验签必败。现env优先, 缺则走Settings(.env)。"""
+    env = os.getenv("JWT_SECRET", "")
+    if env:
+        return env
+    from src.core.config import get_settings
+    return get_settings().jwt_secret or _DEV_FALLBACK_SECRET
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
 
@@ -28,12 +38,12 @@ def verify_password(plain: str, hashed: str) -> bool:
 
 def create_access_token(user_id: str) -> str:
     exp = datetime.now(timezone.utc) + timedelta(hours=TOKEN_EXPIRE_HOURS)
-    return jwt.encode({"sub": user_id, "exp": exp}, SECRET_KEY, algorithm=ALGORITHM)
+    return jwt.encode({"sub": user_id, "exp": exp}, _jwt_secret(), algorithm=ALGORITHM)
 
 
 def decode_token(token: str) -> str | None:
     try:
-        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM]).get("sub")
+        return jwt.decode(token, _jwt_secret(), algorithms=[ALGORITHM]).get("sub")
     except JWTError:
         return None
 

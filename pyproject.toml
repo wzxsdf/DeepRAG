@@ -52,6 +52,14 @@ local-rerank = [
     "onnxruntime>=1.20.0",
     "transformers>=4.45",
 ]
+# MCP server(20261206): 让Claude Code/Cursor等Agent把DeepRAG知识库当工具
+# pip install -e ".[mcp]" → deeprag-mcp(环境变量同后端.env + DEEPRAG_MCP_TOKEN=JWT)
+mcp = [
+    "mcp>=1.2.0",
+]
+
+[project.scripts]
+deeprag-mcp = "src.mcp_server.server:main"
 
 [build-system]
 requires = ["hatchling"]

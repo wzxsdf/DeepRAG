@@ -1,6 +1,7 @@
 # ponytail: 结构化日志(structlog) — 替代散落print; 开发期ConsoleRenderer彩色, 生产换JSONRenderer
 # 架构优化④(20261129): request_id经contextvars贯穿 — 并发请求的节点日志可串联(此前交织无法区分一次问答的全链路)
 import logging
+import sys
 import uuid
 import contextvars
 
@@ -24,8 +25,10 @@ def _inject_request_id(logger, method_name, event_dict):
     return event_dict
 
 
-def setup_logging(level: int = logging.INFO) -> None:
-    """配置 structlog(全局)。在 app 启动最早处调用(main 顶部)。"""
+def setup_logging(level: int = logging.INFO, to_stderr: bool = False) -> None:
+    """配置 structlog(全局)。在 app 启动最早处调用(main 顶部)。
+    to_stderr=True供MCP stdio server用(20261206): structlog默认写stdout, 而stdout是MCP的
+    JSON-RPC协议通道, 节点日志混入会令客户端狂刷"Failed to parse JSONRPC message"。"""
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,
@@ -35,6 +38,7 @@ def setup_logging(level: int = logging.INFO) -> None:
             structlog.dev.ConsoleRenderer(),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(level),
+        logger_factory=structlog.PrintLoggerFactory(file=sys.stderr) if to_stderr else None,
         cache_logger_on_first_use=True,
     )
 
