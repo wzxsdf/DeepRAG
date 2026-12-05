@@ -1,0 +1,48 @@
+name: 🐛 Bug 报告 / Bug report
+description: 报告一个问题 / Report a problem
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请先搜索是否已有相同 issue。**安全漏洞请勿公开提交**，请邮件联系仓库所有者。
+        Thanks for reporting! Please search existing issues first. **Do not open public issues for security vulnerabilities.**
+  - type: dropdown
+    id: area
+    attributes:
+      label: 出问题的区域 / Area
+      options:
+        - 部署 (Docker / compose)
+        - 查询/问答 (CRAG / 检索 / 生成)
+        - 文档上传/入库 (ingestion)
+        - 知识库/权限
+        - 前端 (web)
+        - 评测 (eval harness)
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么 / What happened?
+      description: 期望行为 vs 实际行为，附上报错日志的关键行
+      placeholder: "清晰的描述会更快被修复"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      placeholder: |
+        1. cp .env.example .env 并填入 ...
+        2. docker compose -f docker-compose.full.yml up -d
+        3. 访问 ... 出现 ...
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: 环境信息 / Environment
+      description: OS / Docker 版本 / 是否使用默认 compose / LLM 与 embedding 供应商
+    validations:
+      required: true
