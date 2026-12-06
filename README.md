@@ -178,19 +178,36 @@ curl -X POST http://localhost:8000/api/v1/query \
 
 ### 🔌 MCP Server：让 Claude Code / Cursor 把 DeepRAG 当知识后端
 
-```bash
-pip install -e ".[mcp]"        # mcp为可选依赖, 不污染主安装
-```
+接入三步：**① 生成接入令牌**（网页左下角「MCP 接入」面板，长效 90 天，重新生成即旧令牌失效）→ **② 复制面板里按你的部署方式生成的客户端配置** → **③** 重启客户端。面板给的是带令牌的完整 JSON，下面是它生成的样子：
 
-在 Claude Code（`.mcp.json`）或 Cursor 的 `mcpServers` 里加三行：
+**Docker 全栈部署（推荐）**——MCP server 在容器内运行，镜像自带，宿主机不需要 Python：
 
 ```json
-{ "deeprag": { "command": "deeprag-mcp", "env": { "DEEPRAG_MCP_TOKEN": "<后端/auth/login签发的JWT>" } } }
+{ "mcpServers": { "deeprag": {
+    "command": "docker",
+    "args": ["compose", "-f", "/path/to/DeepRAG/docker-compose.full.yml",
+             "run", "--rm", "-T", "--no-deps", "-e", "DEEPRAG_MCP_TOKEN", "api", "deeprag-mcp"],
+    "env": { "DEEPRAG_MCP_TOKEN": "<接入令牌>" } } } }
 ```
 
-- **三个工具**：`kb_list`（列出可见知识库）/ `kb_search`（混合检索+Cross-Encoder精排，不调LLM、快）/ `kb_ask`（完整CRAG问答，答案自带引用与 `kb_grounded` 校验标记；非 grounded 的诚实降级会在 source 里注明）
-- **安全口径与Web端一致**：token用户只能检索"公共库+本人私有库"，越权/无token返回结构化错误
-- 环境读取与后端同一份 `.env`（MySQL/Qdrant/LLM/embedding），在能跑通Web端的环境里零额外配置
+**宿主机开发模式**——`docker compose up -d` 起依赖、API 跑在本机：
+
+```bash
+uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v0.3.1"   # 免 clone
+# 或在仓库目录: pip install -e ".[mcp]"
+```
+
+```json
+{ "mcpServers": { "deeprag": { "command": "deeprag-mcp",
+    "env": { "DEEPRAG_ENV_FILE": "/path/to/DeepRAG/.env", "DEEPRAG_MCP_TOKEN": "<接入令牌>" } } } }
+```
+
+- **三个工具**：`kb_list`（列出可见知识库）/ `kb_search`（混合检索 + Cross-Encoder 精排，不调 LLM，约 1~2s）/ `kb_ask`（完整 CRAG 问答，一般 8~30s，答案自带引用与 `kb_grounded` 校验标记；非 grounded 的诚实降级会在 `source` 里注明）
+- **安全口径与 Web 端一致**：令牌只能检索"公共库 + 本人私有库"，且**不能调用 REST API**（最小权限）；越权/失效令牌返回结构化错误
+- **配置定位**：默认读启动目录下的 `.env`。从别的目录启动（Claude Code 通常开在你自己的工作区）必须用 `DEEPRAG_ENV_FILE` 指定后端那份 `.env` 的绝对路径；`.env` 里的相对路径以该文件所在目录为基准
+- **自检**：`python scripts/test_mcp_stdio.py -- <启动命令>` 一条命令验证三工具全链路，失败会给出原因、已知故障的修法和 server 日志尾部
+
+> ⚠️ v0.3.0 没写清楚、v0.3.1 修正的两点：(1) **Docker 全栈部署不要在宿主机运行 MCP 去连它**——文档对象在容器卷里，宿主机进程读不到父块上下文，**不报错但答案质量下降**（`kb_search` 返回的 `parent_chars` 全为 0 即是此症）；(2) 从 v0.3.0 升级需 `docker compose -f docker-compose.full.yml up -d --build` 重建镜像，旧镜像里没有 `deeprag-mcp`。
 
 ## 🧪 评测与消融
 
@@ -258,7 +275,8 @@ DeepRAG/
 ├── src/evaluation/    # golden 集 + 消融评测器(断点续跑/熔断/独立judge)
 ├── src/core/          # 配置 / LLM网关 / lifespan / 日志
 ├── src/memory/        # 短期记忆治理(默认开) + 长期记忆(默认关断,待A/B)
-├── scripts/           # 验证脚本 + 评测执行器
+├── src/mcp_server/    # MCP server(stdio): Claude Code / Cursor 即插即用
+├── scripts/           # 验证脚本 + 评测执行器 + MCP stdio 自检
 ├── docs/trials/       # 全量评测 trial 记录 + 基线
 └── tests/unit/        # 单元测试(CI)
 ```
@@ -270,7 +288,7 @@ DeepRAG/
 - [x] 独立 judge 评测 + 不可答负样本 + 断点续跑评测基建
 - [x] 安全加固（检索范围服务端收敛 + JWT fail-fast + 登录/注册限流，20261204）
 - [x] **MCP 之外的部署体验**（20261204）：应用层 Dockerfile + 全栈 compose 一条命令起全套；本地磁盘对象存储后端（摆脱阿里云 OSS 强依赖）；`SEED_DEMO=true` 启动即灌演示语料
-- [x] **MCP server**（20261206）：`kb_list` / `kb_search` / `kb_ask` 三工具，Claude Code / Cursor 即插即用
+- [x] **MCP server**（20261206）：`kb_list` / `kb_search` / `kb_ask` 三工具，Claude Code / Cursor 即插即用；v0.3.1 补齐接入体验（长效接入令牌 + 面板、容器内运行、`DEEPRAG_ENV_FILE`、stdio 自检脚本）
 - [ ] 精排侧优化：剩余口语问缺口已定位为 cross-encoder 打分瓶颈（文档在候选池但得分<0.30）→ 本地 reranker / 分问阈值校准
 - [ ] 长期记忆质量 A/B 重评（代码保留，默认关断）
 - [ ] 英文界面 (i18n) + 公开长文档基准上的可对比评测

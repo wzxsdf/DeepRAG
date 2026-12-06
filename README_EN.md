@@ -97,19 +97,36 @@ API docs at http://localhost:8000/docs .
 
 ### 🔌 MCP server: use DeepRAG as a knowledge backend for Claude Code / Cursor
 
-```bash
-pip install -e ".[mcp]"
-```
+Three steps: **① generate an access token** (the "MCP 接入" panel at the bottom of the sidebar — long-lived, 90 days; regenerating revokes the old one) → **② copy the client config the panel builds for your deployment** → **③** restart the client. The panel emits the complete JSON with the token filled in; this is what it looks like:
 
-Add to Claude Code (`.mcp.json`) or Cursor `mcpServers`:
+**Docker full stack (recommended)** — the MCP server runs inside a container (the image ships it; no host Python):
 
 ```json
-{ "deeprag": { "command": "deeprag-mcp", "env": { "DEEPRAG_MCP_TOKEN": "<JWT from /auth/login>" } } }
+{ "mcpServers": { "deeprag": {
+    "command": "docker",
+    "args": ["compose", "-f", "/path/to/DeepRAG/docker-compose.full.yml",
+             "run", "--rm", "-T", "--no-deps", "-e", "DEEPRAG_MCP_TOKEN", "api", "deeprag-mcp"],
+    "env": { "DEEPRAG_MCP_TOKEN": "<access token>" } } } }
 ```
 
-- **Three tools**: `kb_list` / `kb_search` (hybrid retrieval + cross-encoder rerank, no LLM call) / `kb_ask` (full CRAG answer with citations and a `kb_grounded` verification flag — honest degradation is reported via `source`)
-- Same security scope as the web app: public + own private KBs only; structured auth errors otherwise
-- Reads the same `.env` as the backend — zero extra config where the web app already runs
+**Host dev mode** — dependencies via `docker compose up -d`, API on your machine:
+
+```bash
+uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v0.3.1"   # no clone needed
+# or inside the repo: pip install -e ".[mcp]"
+```
+
+```json
+{ "mcpServers": { "deeprag": { "command": "deeprag-mcp",
+    "env": { "DEEPRAG_ENV_FILE": "/path/to/DeepRAG/.env", "DEEPRAG_MCP_TOKEN": "<access token>" } } } }
+```
+
+- **Three tools**: `kb_list` / `kb_search` (hybrid retrieval + cross-encoder rerank, no LLM call, ~1–2s) / `kb_ask` (full CRAG answer with citations and a `kb_grounded` verification flag — honest degradation is reported via `source`; usually 8–30s)
+- **Same security scope as the web app**: the token only reaches "public + your own private KBs" and **cannot call the REST API**; structured auth errors otherwise
+- **Config resolution**: reads `.env` from the launch directory by default. Launching from anywhere else (Claude Code usually runs in your own workspace) requires `DEEPRAG_ENV_FILE=/abs/path/to/DeepRAG/.env`; relative paths inside that file resolve against its directory
+- **Self-check**: `python scripts/test_mcp_stdio.py -- <launch command>` exercises all three tools and prints the cause (plus known-fix hints and the server log tail) on failure
+
+> ⚠️ Fixed in v0.3.1, undocumented in v0.3.0: (1) **do not run the MCP server on the host against a Docker full-stack deployment** — document objects live in a container volume, so a host process silently loses parent-chunk context (answers still come back, just worse; `parent_chars: 0` in `kb_search` is the symptom); (2) upgrading from v0.3.0 needs `docker compose -f docker-compose.full.yml up -d --build` — old images have no `deeprag-mcp`.
 
 ## Screenshots
 
@@ -133,7 +150,7 @@ curl -X POST http://localhost:8000/api/v1/query \
 
 - [x] Security hardening (server-side retrieval scoping + JWT fail-fast + auth rate limiting)
 - [x] **Deployment** (20261204): app-level Dockerfile + full-stack compose one-command up; local disk object storage backend (no OSS required); demo corpus seeded on first start (`SEED_DEMO=true`)
-- [x] **MCP server** (20261206): `kb_list` / `kb_search` / `kb_ask`, plug-and-play with Claude Code / Cursor
+- [x] **MCP server** (20261206): `kb_list` / `kb_search` / `kb_ask`, plug-and-play with Claude Code / Cursor; v0.3.1 completes the setup experience (long-lived access token + panel, in-container MCP, `DEEPRAG_ENV_FILE`, stdio self-check script)
 - [ ] Reranker-side optimization: the remaining colloquial-question gap is localized to cross-encoder scoring (docs retrieved but scored <0.30) → local reranker / per-question threshold calibration
 - [ ] Long-term memory A/B re-evaluation (code retained, off by default)
 - [ ] English UI (i18n) + comparable numbers on a public long-document benchmark
