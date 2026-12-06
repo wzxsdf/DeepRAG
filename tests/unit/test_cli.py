@@ -151,6 +151,12 @@ def test_parser_wires_subcommands_and_flags():
     assert cal.pos_n == 5
     check = parser.parse_args(["mcp-check", "--", "deeprag-mcp", "--port", "x"])
     assert check.command == ["deeprag-mcp", "--port", "x"]
+    lb = parser.parse_args(["bench", "longbench", "--data", "d", "--datasets", "a, b", "--per-dataset", "3",
+                            "--qdrant-port", "16333", "--allow-web", "--retry-rounds", "1"])
+    assert (lb.datasets, lb.per_dataset, lb.qdrant_port, lb.allow_web) == ("a, b", 3, 16333, True)
+    assert lb.qdrant_host is None and not lb.allow_remote_qdrant and not lb.keep_collection
+    assert lb.retry_rounds == 1 and lb.timeout == 300
+    assert parser.parse_args(["bench", "score", "--workspace", "w"]).workspace == "w"
 
 
 def test_main_without_command_prints_help_and_returns_2(capsys):

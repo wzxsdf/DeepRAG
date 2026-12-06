@@ -59,9 +59,13 @@ local-rerank = [
 mcp = [
     "mcp>=1.2.0,<2",
 ]
+# 公开长文档基准(20261207): deeprag bench longbench — ROUGE-L指标用与LongBench官方同一个rouge实现
+bench = [
+    "rouge>=1.0.1",
+]
 
 [project.scripts]
-deeprag = "src.cli.main:main"  # 建库/演示语料/评测/MCP自检(deeprag --help)
+deeprag = "src.cli.main:main"  # 建库/演示语料/评测/基准/MCP自检(deeprag --help)
 deeprag-mcp = "src.mcp_server.server:main"
 
 [build-system]

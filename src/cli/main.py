@@ -1,4 +1,4 @@
-# ponytail: deeprag CLI(20261207) — 收编 scripts/ 下可复用脚本为子命令(init-db/seed/eval/mcp-check)。
+# ponytail: deeprag CLI(20261207) — 收编 scripts/ 下可复用脚本为子命令(init-db/seed/eval/bench/mcp-check)。
 # 零新增依赖(argparse); 子命令实现一律惰性import — langgraph等重依赖只在对应子命令触发时才加载,
 # `deeprag --help` 保持秒开, CI单测依赖闭包不变。旧脚本入口保留为薄转发层(scripts/*.py), 文档里的历史命令继续有效。
 
@@ -35,7 +35,7 @@ def _run(module: str, name: str = "run") -> Callable[[argparse.Namespace], int]:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="deeprag",
-        description="DeepRAG 命令行 — 建库 / 演示语料 / golden评测 / MCP自检",
+        description="DeepRAG 命令行 — 建库 / 演示语料 / golden评测 / 公开长文档基准 / MCP自检",
     )
     p.add_argument("--version", action="version", version=f"deeprag {_version()}")
     sub = p.add_subparsers(dest="command", metavar="<command>")
@@ -70,6 +70,10 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--pos-n", type=int, default=30, help="正问题采样数")
     c.set_defaults(func=_run("src.cli.eval", "calibrate_cmd"))
 
+    b = sub.add_parser("bench", help="公开长文档基准")
+    b_sub = b.add_subparsers(dest="bench_command", metavar="<subcommand>", required=True)
+    _add_longbench_parser(b_sub)
+
     m = sub.add_parser("mcp-check", help="MCP stdio全链路自检(三工具 + 失败原因/修法提示)")
     m.add_argument("command", nargs="*", help="MCP server启动命令(写在 -- 之后; 缺省=宿主机开发模式)")
     m.add_argument("--query", default="DeepRAG的检索层用了什么技术", help="kb_search/kb_ask用的查询")
@@ -77,6 +81,37 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--verbose", action="store_true", help="总是打印server stderr尾部")
     m.set_defaults(func=_run("src.cli.mcp_check", "run_cmd"))
     return p
+
+
+def _add_longbench_parser(sub) -> None:
+    lb = sub.add_parser("longbench", help="跑LongBench(每题独立文档 → 入库 → CRAG问答 → 官方指标打分)")
+    lb.add_argument("--data", default=None, help="LongBench data目录(含 <dataset>.jsonl; --list 时可省)")
+    lb.add_argument("--datasets", default=None,
+                    help="逗号分隔的数据集(默认: 全部支持的文档问答/摘要集, 见 deeprag bench longbench --list)")
+    lb.add_argument("--per-dataset", type=int, default=None, help="每个数据集抽样题数(缺省=全量)")
+    lb.add_argument("--seed", type=int, default=42, help="抽样随机种子(可复现)")
+    lb.add_argument("--workspace", default=None, help="工作目录: 结果/父块/报告(默认 data/bench/longbench/<时间戳>)")
+    lb.add_argument("--collection", default=None,
+                    help="覆盖Qdrant集合名(须 eval_lb_ 前缀; 默认按工作目录名派生, 同一工作目录重跑即续跑)")
+    lb.add_argument("--concurrency", type=int, default=3, help="并发题数")
+    lb.add_argument("--timeout", type=int, default=300, help="单题硬超时(秒)")
+    lb.add_argument("--qdrant-host", default=None, help="覆盖QDRANT_HOST(基准默认只允许本机, 见--allow-remote-qdrant)")
+    lb.add_argument("--qdrant-port", type=int, default=None, help="覆盖QDRANT_PORT")
+    lb.add_argument("--allow-remote-qdrant", action="store_true",
+                    help="允许连非本机Qdrant(默认拒绝: 避免把基准语料灌进远程开发库)")
+    lb.add_argument("--allow-web", action="store_true", help="保留联网搜索工具(默认禁用: 答案须来自文档)")
+    lb.add_argument("--keep-collection", action="store_true", help="跑完不删评测集合")
+    lb.add_argument("--retry-rounds", type=int, default=2,
+                    help="主轮跑完后, 出错/超时的题自动再试几轮(0=不自动重试, 重跑同一命令再试)")
+    lb.add_argument("--price-in", type=float, default=None, help="LLM输入单价(元/百万token), 给了则在报告里估费用")
+    lb.add_argument("--price-out", type=float, default=None, help="LLM输出单价(元/百万token)")
+    lb.add_argument("--plan", action="store_true", help="只打印抽样计划, 不调用任何API")
+    lb.add_argument("--list", action="store_true", help="列出支持的数据集与全量题数后退出")
+    lb.set_defaults(func=_run("src.cli.bench", "run_cmd"))
+
+    sc = sub.add_parser("score", help="对已跑完的工作目录重新打分/出报告(不调模型)")
+    sc.add_argument("--workspace", required=True)
+    sc.set_defaults(func=_run("src.cli.bench", "score_cmd"))
 
 
 def main(argv: list[str] | None = None) -> int:
