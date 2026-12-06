@@ -208,6 +208,8 @@ uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v0.3.1"   
 - **自检**：`python scripts/test_mcp_stdio.py -- <启动命令>` 一条命令验证三工具全链路，失败会给出原因、已知故障的修法和 server 日志尾部
 
 > ⚠️ v0.3.0 没写清楚、v0.3.1 修正的两点：(1) **Docker 全栈部署不要在宿主机运行 MCP 去连它**——文档对象在容器卷里，宿主机进程读不到父块上下文，**不报错但答案质量下降**（`kb_search` 返回的 `parent_chars` 全为 0 即是此症）；(2) 从 v0.3.0 升级需 `docker compose -f docker-compose.full.yml up -d --build` 重建镜像，旧镜像里没有 `deeprag-mcp`。
+>
+> 📝 接不上时先跑自检脚本；想了解每个坑是怎么定位的，见 [MCP 接入实录：七个坑的现象 / 定位 / 修法](docs/articles/mcp-integration-war-story.md)（[English](docs/articles/mcp-integration-war-story.en.md)）。
 
 ## 🧪 评测与消融
 

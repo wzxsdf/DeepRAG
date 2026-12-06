@@ -127,6 +127,8 @@ uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v0.3.1"   
 - **Self-check**: `python scripts/test_mcp_stdio.py -- <launch command>` exercises all three tools and prints the cause (plus known-fix hints and the server log tail) on failure
 
 > ⚠️ Fixed in v0.3.1, undocumented in v0.3.0: (1) **do not run the MCP server on the host against a Docker full-stack deployment** — document objects live in a container volume, so a host process silently loses parent-chunk context (answers still come back, just worse; `parent_chars: 0` in `kb_search` is the symptom); (2) upgrading from v0.3.0 needs `docker compose -f docker-compose.full.yml up -d --build` — old images have no `deeprag-mcp`.
+>
+> 📝 If it won't connect, run the self-check first. For how each of these bugs was tracked down: [MCP integration war story — seven bugs, with diagnosis and fixes](docs/articles/mcp-integration-war-story.en.md)（[中文](docs/articles/mcp-integration-war-story.md)）.
 
 ## Screenshots
 
