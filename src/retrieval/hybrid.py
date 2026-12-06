@@ -2,15 +2,15 @@
 
 import asyncio
 from typing import List
-from dotenv import load_dotenv
 
 from src.storage.protocol import RetrievalFilter, RetrievedDocument
 from src.storage.qdrant_store import QdrantWriter
 from src.storage.mysql import MySQLStore
 from src.retrieval.embedder import embed_query
 from src.core.config import get_settings
+from src.core.env import load_project_env
 
-load_dotenv()
+load_project_env()
 
 
 class HybridRetriever:
@@ -68,7 +68,11 @@ class HybridRetriever:
         async def _get(key: str) -> str:
             try:
                 return (await self.oss.get(key)).decode(errors="replace")
-            except Exception:
+            except Exception as e:
+                # ponytail: 20261206 由静默改告警 — 对象存储不可达时(如宿主机进程连Docker全栈: 对象在容器卷里)
+                # 原样吞掉=父块上下文整批丢失却照常出答案(e2e实测5/5命中无父块, 无任何报错)
+                from src.core.logging import log
+                log.warning("object_fetch_failed", key=key, error=type(e).__name__, msg=str(e)[:200])
                 return ""
 
         parent_ids = {(p.payload or {}).get("parent_id") for p in res}
@@ -106,5 +110,6 @@ class HybridRetriever:
                 score=p.score,
                 retrieval_source="hybrid_rrf",
                 parent_content=pmap.get(pl.get("parent_id"), ""),
+                kb_id=pl.get("kb_id") or "",
             ))
         return docs

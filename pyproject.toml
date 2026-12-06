@@ -1,6 +1,6 @@
 [project]
 name = "deeprag"
-version = "0.1.0"
+version = "0.3.1"
 description = "Agentic RAG (Corrective RAG) Q&A system on LangGraph: hybrid retrieval (BGE-M3+BM25/RRF) + Cross-Encoder rerank + multi-tenant JWT + resumable eval harness / 基于 LangGraph 的 CRAG 智能问答系统"
 keywords = ["rag", "agentic-rag", "crag", "corrective-rag", "retrieval-augmented-generation",
   "langgraph", "qdrant", "bge-m3", "hybrid-search", "rerank", "llm", "knowledge-base", "fastapi"]
@@ -31,7 +31,7 @@ dependencies = [
     "oss2>=2.18.0",
     "langfuse>=2.50.0",
     "structlog>=24.0.0",
-    "httpx[sse]>=0.28.0",
+    "httpx>=0.28.0",  # ponytail: 原"httpx[sse]"; httpx 0.29起该extra已不存在(uv安装告警), sse-starlette已在上面显式声明
     "jieba>=0.42.1",
     # === 20261126 评审P2裁剪(运行时代码零import, 干净安装不再拉torch, import src.agents.graph 12.0s→2.7s实测) ===
     # litellm(网关走langchain-openai; LITELLM_*仅为env字段名保留) / celery(入库已改进程内异步)
@@ -53,9 +53,11 @@ local-rerank = [
     "transformers>=4.45",
 ]
 # MCP server(20261206): 让Claude Code/Cursor等Agent把DeepRAG知识库当工具
-# pip install -e ".[mcp]" → deeprag-mcp(环境变量同后端.env + DEEPRAG_MCP_TOKEN=JWT)
+# pip install -e ".[mcp]" → deeprag-mcp(环境变量同后端.env + DEEPRAG_MCP_TOKEN=接入令牌)
+# <2(20261206 e2e实踩): mcp 2.x删除了mcp.server.fastmcp(改名MCPServer且API有变), 无上限的干净安装
+# 会在import阶段ModuleNotFoundError — 开发机早已装1.28所以本地从不暴露
 mcp = [
-    "mcp>=1.2.0",
+    "mcp>=1.2.0,<2",
 ]
 
 [project.scripts]

@@ -143,6 +143,18 @@ async def test_search_kb_returns_ranked_results_and_scopes(monkeypatch):
     assert DEFAULT_RETRIEVAL_CANDIDATES == 20  # 召回候选池口径与kb模式一致(扩大候选再精排)
 
 
+def test_search_kb_result_contract(monkeypatch):
+    """返回字段契约(20261206): kb_id/kb/parent_chars必须在 — kb_id原恒空(payload未映射), parent_chars让
+    "对象存储不可达→父块静默丢失"对调用方可见(自检脚本据此判定部署方式)."""
+    async def fake_rerank(query, docs, top_n=5):
+        return docs[:top_n]
+    monkeypatch.setattr("src.retrieval.reranker.rerank", fake_rerank)
+    out = asyncio.run(search_kb(_deps(), "任意问题", top_k=2))
+    assert out["total"] == 2
+    assert set(out["results"][0]) == {"score", "preview", "page", "document_id", "kb_id", "kb", "parent_chars"}
+    assert out["results"][0]["parent_chars"] == 0  # 假检索器不带父块 → 0而非缺字段
+
+
 def test_search_kb_empty_corpus(monkeypatch):
     async def fake_rerank(query, docs, top_n=5):
         return []

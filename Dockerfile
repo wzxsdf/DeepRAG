@@ -12,7 +12,10 @@ WORKDIR /app
 COPY pyproject.toml ./
 COPY src ./src
 COPY apps ./apps
-RUN pip install --no-cache-dir .
+# mcp extra一并装入(20261206): docker compose run --rm -T --no-deps -e DEEPRAG_MCP_TOKEN api deeprag-mcp
+# 即容器内MCP server — 配置与对象存储沿用api服务定义(与后端同口径), 宿主机零Python依赖。
+# 起因(e2e实测): 在宿主机跑MCP连Docker全栈时, 对象在容器卷里读不到 → 父块上下文静默丢失却照常出答案。
+RUN pip install --no-cache-dir ".[mcp]"
 
 EXPOSE 8000
 

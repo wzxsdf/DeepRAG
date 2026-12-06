@@ -25,6 +25,7 @@ class RetrievedDocument:
     score: float
     retrieval_source: str  # "dense" / "sparse" / "hybrid_rrf" / "rerank"
     parent_content: str = ""  # W3.2: 父块上下文(parent expansion)
+    kb_id: str = ""  # 20261206: 命中片段所属知识库(payload透传; MCP kb_search标注kb用, 原恒空)
 
 @runtime_checkable
 class Retriever(Protocol):

@@ -4,12 +4,13 @@ import os
 import uuid
 import hashlib
 import asyncio
-from typing import List, Dict
-from dotenv import load_dotenv
 import json
+from typing import List, Dict
+
+from src.core.env import load_project_env
 
 # 加载环境变量
-load_dotenv()
+load_project_env()
 
 # ponytail: 使用SiliconFlow embedding API
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")

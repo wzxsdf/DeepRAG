@@ -1,7 +1,8 @@
 # ponytail: DeepRAG MCP server(20261206) — FastMCP薄壳(stdio), 让Claude Code/Cursor等Agent把
-# DeepRAG知识库当工具用。安装: pip install -e ".[mcp]"; 运行: deeprag-mcp(读项目.env同款配置)。
-# 鉴权: env DEEPRAG_MCP_TOKEN=JWT(后端/auth/login签发) → 检索范围=公共库+本人私有库(与API同口径)。
-# 工具: kb_list(列可见库) / kb_search(检索片段, 便宜快) / kb_ask(完整CRAG问答, 10-30s)。
+# DeepRAG知识库当工具用。安装: pip install -e ".[mcp]" 或 uv tool install "git+...(见README)"; 运行: deeprag-mcp。
+# 配置: 读项目.env(同后端) — 从非仓库目录启动时用 DEEPRAG_ENV_FILE=/abs/path/.env 显式指定。
+# 鉴权: env DEEPRAG_MCP_TOKEN=接入令牌(Web端「MCP 接入」面板签发, 长效单活; 登录JWT也认) → 检索范围=公共库+本人私有库。
+# 工具: kb_list(列可见库) / kb_search(检索片段, 便宜快) / kb_ask(完整CRAG问答, 一般15~30s)。
 
 from functools import lru_cache
 
@@ -9,8 +10,8 @@ from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("deeprag", instructions=(
     "DeepRAG知识库检索服务(Corrective RAG)。kb_search: 先用关键词式query检索知识库片段(便宜快, "
-    "适合多轮探查); kb_ask: 完整CRAG问答(检索→证据评估→生成→校验, 10-30s, 答案自带引用与"
-    "grounded标记, source!=kb_grounded表示未经知识库验证需谨慎引用)。两个工具都只访问该token"
+    "适合多轮探查); kb_ask: 完整CRAG问答(检索→证据评估→生成→校验, 一般15~30s, 证据不足触发改写重检索时更久, "
+    "答案自带引用与grounded标记, source!=kb_grounded表示未经知识库验证需谨慎引用)。两个工具都只访问该token"
     "用户可见的知识库(公共库+本人私有库)。"
 ))
 
@@ -81,13 +82,16 @@ async def kb_search(query: str, kb_ids: list[str] | None = None, top_k: int = 5)
 
 @mcp.tool()
 async def kb_ask(question: str, kb_ids: list[str] | None = None) -> str:
-    """DeepRAG完整CRAG问答: 检索→证据评估→生成→grounded校验→(必要时)改写重检索. 10-30s.
+    """DeepRAG完整CRAG问答: 检索→证据评估→生成→grounded校验→(必要时)改写重检索. 一般15~30s(取决于LLM端点;
+    证据不足触发改写重检索时更久), 请把客户端工具超时设到120s以上.
     返回answer+citations+source: source=kb_grounded表示答案经知识库校验且引用有效;
     其他source表示未经知识库验证(诚实降级), 引用需谨慎."""
     import json
     try:
         from src.mcp_server.core import kb_ask as core_ask
+        from src.mcp_server.warm import ensure_warm
         deps = await _deps()
+        await ensure_warm()  # 重依赖链(CRAG图+LLM客户端)就绪; 未就绪则等待, 事件循环不被阻塞
         return json.dumps(await core_ask(deps, _get_settings(), question, kb_ids=kb_ids),
                           ensure_ascii=False)
     except Exception as e:
@@ -100,12 +104,23 @@ def main():
     # 狂刷"Failed to parse JSONRPC message"(e2e实踩)。必须在预热导入(会打日志)之前。
     from src.core.logging import setup_logging
     setup_logging(to_stderr=True)
+    # 配置定位最先做(20261206): DEEPRAG_ENV_FILE显式指定时, 后面所有导入与Settings都取同一份env
+    from src.core.env import load_project_env
+    load_project_env()
     # 预热重依赖链(20261206 e2e实踩): numpy等C扩展若延迟到stdio anyio循环运行中首次import
     # (工具执行时拉起HybridRetriever→qdrant_client→numpy), 在Windows上ExtensionFileLoader
     # 会无限期挂死(py-spy实锤: 多次dump全部停在multiarray.pyd的create_module); 而stdio循环
     # 启动前同步导入与普通进程无异(~2-3s)。代价仅server启动稍慢, 换取首次工具调用不再挂死。
     from src.retrieval.hybrid import HybridRetriever  # noqa: F401 (预热: 拉起qdrant_client/numpy链)
     from src.storage.factory import build_object_store  # noqa: F401 (预热: oss后端链)
+    # 传输层先行载入, 缩小主线程与后台预热线程并发import的窗口。
+    # 必须用 from-import 起别名(20261206 e2e实踩): 写成 `import mcp.server.stdio` 会在函数作用域把名字mcp
+    # 重新绑到SDK包上, 遮蔽模块级的FastMCP实例 → mcp.run() 变成调用包对象(AttributeError: no attribute 'run')
+    from mcp.server import stdio as _stdio  # noqa: F401
+    # kb_ask的重依赖链(CRAG图+LLM客户端)放后台线程预热: 放循环里首次调用要空转~66s(日志实锤),
+    # 全塞启动阶段又会拖慢initialize; 详见warm.py
+    from src.mcp_server.warm import start_background_warm
+    start_background_warm()
     mcp.run()
 
 

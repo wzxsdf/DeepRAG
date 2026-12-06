@@ -254,7 +254,11 @@ def get_settings() -> Settings:
     """全局 Settings 单例(懒加载). 所有配置经此取, 不再散落 os.getenv。"""
     global _settings
     if _settings is None:
-        _settings = Settings()
+        # ponytail: DEEPRAG_ENV_FILE显式指定env文件(20261206, MCP server从任意目录启动); 先载入os.environ再交给
+        # Settings(_env_file=...) — 两条路取同一文件, "环境变量>文件"优先级不变; 未配置时与原行为逐字节一致
+        from src.core.env import env_file_path, load_project_env
+        load_project_env()
+        _settings = Settings(_env_file=env_file_path() or ".env")
     return _settings
 
 

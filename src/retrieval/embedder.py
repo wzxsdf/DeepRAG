@@ -3,9 +3,10 @@
 import os
 import asyncio
 import httpx
-from dotenv import load_dotenv
 
-load_dotenv()
+from src.core.env import load_project_env
+
+load_project_env()
 
 _EMBED_URL = os.getenv("EMBEDDING_BASE_URL", "") + "/embeddings"
 _EMBED_HEADERS = {"Authorization": f"Bearer {os.getenv('EMBEDDING_API_KEY', '')}"}

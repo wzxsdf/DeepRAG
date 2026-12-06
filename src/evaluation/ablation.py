@@ -11,9 +11,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
-
 from src.agents.graph import build_graph
+from src.core.env import load_project_env
 from src.core.logging import log
 from src.evaluation.golden import DOCUMENTS, GOLDEN, UNANSWERABLE
 from src.retrieval.embedder import embed_query
@@ -22,7 +21,7 @@ from src.retrieval.reranker import deduplicate_documents, rerank
 from src.storage.protocol import RetrievedDocument
 from src.storage.qdrant_store import QdrantWriter
 
-load_dotenv()
+load_project_env()
 
 
 def create_eval_writer() -> QdrantWriter:

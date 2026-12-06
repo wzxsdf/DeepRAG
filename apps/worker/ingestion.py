@@ -2,9 +2,10 @@
 # 注: 原Celery方案因redis-py 8.0 RESP3 + 远程Redis(云代理)HELLO不兼容放弃, 改API进程内异步
 
 import os
-from dotenv import load_dotenv
 
-load_dotenv()
+from src.core.env import load_project_env
+
+load_project_env()
 
 
 async def _update_status(version_id, version_status, job_status=None, error=None, job_stage=None):

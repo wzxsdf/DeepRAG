@@ -2,6 +2,8 @@
 # server.py是FastMCP薄壳。安全口径与API层一致: token→users表→用户, 检索范围=公共库+本人私有库
 # (显式kb_ids逐个校验, 空则服务端解析; 无可见库落哨兵) — 复用20261204越权修复的同一套语义。
 
+import hmac
+import os
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -23,25 +25,40 @@ class McpAuthError(Exception):
 
 
 async def resolve_token_user_async(token: str | None) -> tuple[str, str]:
-    """DEEPRAG_MCP_TOKEN(JWT) → (user_id, tenant_id); 缺失/无效/用户不存在 → McpAuthError.
+    """DEEPRAG_MCP_TOKEN(JWT) → (user_id, tenant_id); 缺失/无效/用户不存在/已吊销 → McpAuthError.
 
+    两种令牌都认: 长效接入令牌(typ=mcp, Web端「MCP 接入」面板签发, 需与users.mcp_token_hash比对 —
+    重新生成即旧令牌失效) 与登录JWT(24h, 兼容v0.3.0口径).
     全async(20261206重构): 原sync版内部asyncio.run嵌套事件循环, 在MCP stdio server的anyio
     主循环里经to_thread再嵌套会死挂(e2e实踩)。现与server共用同一事件循环。
     短连接直查users表(lifespan共享池在独立进程不存在, 与auth.py兜底口径一致)。"""
-    from src.security.auth import decode_token
-    user_id = decode_token(token or "")
-    if not user_id:
-        raise McpAuthError("DEEPRAG_MCP_TOKEN 未配置或无效: 请用后端 /api/v1/auth/login 签发JWT后写入环境变量")
+    from src.core.env import env_file_path
+    from src.security.auth import MCP_TOKEN_TYPE, decode_claims, hash_mcp_token
+    explicit = env_file_path()
+    if explicit and not os.path.isfile(explicit):
+        raise McpAuthError(f"DEEPRAG_ENV_FILE 指向的配置文件不存在: {explicit}")
     from src.core.config import get_settings
+    if not os.getenv("JWT_SECRET") and not get_settings().jwt_secret:
+        # ponytail: 找不到后端配置时验签必败, 原来只会报"令牌无效"(e2e实踩, 误导用户去换令牌) — 直接指向真因
+        raise McpAuthError("未找到后端配置(.env): 当前目录没有 .env 且未设置 DEEPRAG_ENV_FILE, 无法验签令牌. "
+                           "请设置 DEEPRAG_ENV_FILE=<DeepRAG 目录>/.env 后重启 MCP server")
+    claims = decode_claims(token or "")
+    if not claims or not claims.get("sub"):
+        raise McpAuthError("DEEPRAG_MCP_TOKEN 未配置或无效: 请在Web端「MCP 接入」面板生成接入令牌")
+    user_id = claims["sub"]
     from src.storage.mysql import MySQLStore
     mysql = MySQLStore(cfg=get_settings().mysql_cfg)
     await mysql.connect()
     try:
-        row = await mysql.fetchrow("SELECT tenant_id FROM users WHERE id=%s", user_id)
+        row = await mysql.fetchrow("SELECT tenant_id, mcp_token_hash FROM users WHERE id=%s", user_id)
     finally:
         await mysql.close()
     if not row:
         raise McpAuthError("token对应用户不存在")
+    if claims.get("typ") == MCP_TOKEN_TYPE:
+        stored = row.get("mcp_token_hash") or ""
+        if not stored or not hmac.compare_digest(stored, hash_mcp_token(token or "")):
+            raise McpAuthError("接入令牌已失效(已在Web端重新生成或清除): 请更新客户端配置里的 DEEPRAG_MCP_TOKEN")
     return user_id, row.get("tenant_id") or "default"
 
 
@@ -72,7 +89,9 @@ async def search_kb(deps: McpDeps, query: str, kb_ids: list[str] | None = None,
                     top_k: int = 5) -> dict:
     """混合检索+Cross-Encoder精排, 返回结构化片段(分数/文档/页码/预览) — 不调LLM, 便宜且快.
 
-    返回 {query, total, results:[{score,preview,page,document_id,kb_id}]} 供Agent直接消费。"""
+    返回 {query, total, results:[{score,preview,page,document_id,kb_id,kb,parent_chars}]} 供Agent直接消费。
+    parent_chars=该片段可用父块上下文的字符数: 为0说明对象存储不可达(典型: 宿主机进程连Docker全栈, 对象在容器卷里),
+    不报错但答案质量下降 — 自检脚本据此判定部署方式对不对。"""
     from src.retrieval.reranker import DEFAULT_RETRIEVAL_CANDIDATES, rerank
     from src.storage.protocol import RetrievalFilter
     from src.storage.repositories import KBRepository
@@ -87,7 +106,8 @@ async def search_kb(deps: McpDeps, query: str, kb_ids: list[str] | None = None,
         "total": len(ranked),
         "results": [{"score": round(d.score, 3), "preview": d.content[:200],
                      "page": d.locator.get("page", 0), "document_id": d.document_id,
-                     "kb_id": (getattr(d, "kb_id", "") or ""), "kb": kb_name_by_id.get(getattr(d, "kb_id", ""), "")}
+                     "kb_id": (getattr(d, "kb_id", "") or ""), "kb": kb_name_by_id.get(getattr(d, "kb_id", ""), ""),
+                     "parent_chars": len(d.parent_content or "")}
                     for d in ranked],
     }
 

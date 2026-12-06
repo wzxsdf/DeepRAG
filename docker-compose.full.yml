@@ -2,9 +2,15 @@
 # 前置: 1) cp .env.example .env  2) 填 LITELLM_* / EMBEDDING_API_KEY / JWT_SECRET(OSS可留空, 默认local后端)
 # 用法: docker compose -f docker-compose.full.yml up -d   → 前端 http://localhost:5173
 # 开发场景(宿主机起API)继续用 docker-compose.yml, 本文件不影响它
+# MCP(20261206): 镜像自带mcp extra, MCP server在容器内运行(宿主机零Python, 配置/对象存储沿用api服务定义):
+#   docker compose -f docker-compose.full.yml run --rm -T --no-deps -e DEEPRAG_MCP_TOKEN api deeprag-mcp
+#   令牌在Web端「MCP 接入」面板生成。不要在宿主机跑MCP去连本栈: 对象在本栈的卷里, 宿主机进程读不到父块(静默降级)
 services:
   mysql:
     image: mysql:8.0
+    # 数据服务与api同策略(20261206): Docker/宿主机重启后全套自愈 — 原先只有api自带重启, 重启后它独自拉起却连不上
+    # 没启动的mysql, 进入崩溃重启循环, 必须手动再 up -d; 显式 docker compose stop 仍然生效
+    restart: unless-stopped
     environment:
       MYSQL_DATABASE: deeprag
       MYSQL_USER: deeprag
@@ -24,6 +30,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     ports:
       - "6379:6379"
     volumes:
@@ -33,6 +40,7 @@ services:
     # ≥1.13才支持服务端BM25推理(Document inference) — 入库sparse路依赖, v1.12会使全新部署首条上传422
     # (20261206 e2e实踩; 1.12卷数据可被1.15启动时自动迁移)
     image: qdrant/qdrant:v1.15.5
+    restart: unless-stopped
     ports:
       - "6333:6333"
       - "6334:6334"
