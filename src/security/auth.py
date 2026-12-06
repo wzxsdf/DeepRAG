@@ -1,6 +1,8 @@
 # ponytail: JWT auth - passlib bcrypt密码 + jose签发/校验token + get_current_user依赖
 
+import hashlib
 import os
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from passlib.context import CryptContext
@@ -12,6 +14,7 @@ _pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 _DEV_FALLBACK_SECRET = "deeprag-dev-secret-change-in-prod"  # 仅脚本/单测兜底; API启动时lifespan强制JWT_SECRET非空
 ALGORITHM = "HS256"
 TOKEN_EXPIRE_HOURS = 24
+MCP_TOKEN_TYPE = "mcp"  # 长效接入令牌的typ声明: 仅MCP server认, REST一律拒收(最小权限)
 
 
 def _jwt_secret() -> str:
@@ -41,11 +44,30 @@ def create_access_token(user_id: str) -> str:
     return jwt.encode({"sub": user_id, "exp": exp}, _jwt_secret(), algorithm=ALGORITHM)
 
 
-def decode_token(token: str) -> str | None:
+def decode_claims(token: str) -> dict | None:
+    """整包claims校验(签名+过期); 无效→None. 需要typ等声明时用这个, 别再手写jwt.decode."""
     try:
-        return jwt.decode(token, _jwt_secret(), algorithms=[ALGORITHM]).get("sub")
+        return jwt.decode(token, _jwt_secret(), algorithms=[ALGORITHM])
     except JWTError:
         return None
+
+
+def decode_token(token: str) -> str | None:
+    claims = decode_claims(token)
+    return claims.get("sub") if claims else None
+
+
+def hash_mcp_token(token: str) -> str:
+    """接入令牌指纹(sha256). 库里只存指纹不存令牌本身; JWT自带签名, 无需慢哈希(不可离线爆破)."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def create_mcp_token(user_id: str, days: int) -> str:
+    """MCP接入令牌(20261206): 登录JWT只活24h, 照原方式配MCP第二天必auth_error → 单独签发长效令牌.
+    typ=mcp声明让REST API拒收; 吊销靠users.mcp_token_hash比对(重新生成即覆盖)."""
+    now = datetime.now(timezone.utc)
+    return jwt.encode({"sub": user_id, "typ": MCP_TOKEN_TYPE, "jti": uuid.uuid4().hex,
+                       "iat": now, "exp": now + timedelta(days=days)}, _jwt_secret(), algorithm=ALGORITHM)
 
 
 async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
@@ -54,9 +76,14 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
     无共享池场景(脚本/单测)兜底独立短连接."""
     if not token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "未认证", headers={"WWW-Authenticate": "Bearer"})
-    user_id = decode_token(token)
-    if not user_id:
+    claims = decode_claims(token)
+    if not claims or not claims.get("sub"):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "token无效或已过期")
+    if claims.get("typ") == MCP_TOKEN_TYPE:
+        # ponytail: 接入令牌最小权限 — 只供MCP server检索, 不能打REST API(泄露面收敛, 且无改密/删库等写路径)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "接入令牌仅限MCP使用, 不能调用REST API",
+                            headers={"WWW-Authenticate": "Bearer"})
+    user_id = claims["sub"]
 
     sql = "SELECT id, tenant_id, email, name FROM users WHERE id = %s"
     shared = None

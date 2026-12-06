@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS users (
     tenant_id VARCHAR(50),
     email VARCHAR(100) UNIQUE NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    mcp_token_hash CHAR(64) NULL,        -- MCP接入令牌指纹(20261206): 单活, 重新生成即覆盖=旧令牌立即失效
+    mcp_token_expires_at DATETIME NULL,  -- 接入令牌到期时间(UTC)
     FOREIGN KEY (tenant_id) REFERENCES tenants(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

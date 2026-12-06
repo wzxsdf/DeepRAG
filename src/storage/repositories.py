@@ -2,6 +2,8 @@
 # 收敛: API层内联SQL + worker内联UPDATE + 运行时DDL(ensure_schema); MySQLStore退化为纯执行层
 # 编排(purge/delete_kb跨存储)留模块函数(不抽Service, YAGNI), 只下沉SQL到此
 
+from datetime import datetime
+
 from src.storage.mysql import MySQLStore
 from src.domain.models import (
     User,
@@ -42,6 +44,23 @@ class UserRepository:
             await self._m.execute("ALTER TABLE users ADD COLUMN name VARCHAR(100) DEFAULT ''")
         if "password_hash" not in cols:
             await self._m.execute("ALTER TABLE users ADD COLUMN password_hash VARCHAR(100)")
+        # ponytail: MCP接入令牌登记(20261206) — 只存指纹; 单活: 重新生成即覆盖, 旧令牌立即失效
+        if "mcp_token_hash" not in cols:
+            await self._m.execute("ALTER TABLE users ADD COLUMN mcp_token_hash CHAR(64) NULL")
+        if "mcp_token_expires_at" not in cols:
+            await self._m.execute("ALTER TABLE users ADD COLUMN mcp_token_expires_at DATETIME NULL")
+
+    async def set_mcp_token(self, user_id: str, token_hash: str | None, expires_at: datetime | None):
+        """登记接入令牌(指纹+到期时间, UTC naive入库); 传None=清除. 覆盖式 → 旧令牌立即失效."""
+        await self._m.execute(
+            "UPDATE users SET mcp_token_hash=%s, mcp_token_expires_at=%s WHERE id=%s",
+            token_hash, expires_at, user_id)
+
+    async def get_mcp_token(self, user_id: str) -> dict | None:
+        """接入令牌登记(指纹+到期); 未生成过为None. 令牌本身不可恢复(只存指纹)."""
+        r = await self._m.fetchrow(
+            "SELECT mcp_token_hash, mcp_token_expires_at FROM users WHERE id=%s", user_id)
+        return dict(r) if r else None
 
     async def find_by_email(self, email: str) -> User | None:
         r = await self._m.fetchrow(

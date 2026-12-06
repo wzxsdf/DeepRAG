@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     auth_login_max_fails: int = 5          # 窗口内同一(邮箱,IP)最大失败次数, 超限429
     auth_login_window_seconds: int = 300   # 失败计数窗口秒
     auth_register_max_per_hour: int = 20   # 同一IP每小时最大注册数
+    # MCP接入令牌有效期天(20261206): 登录JWT只活24h, 照原方式配MCP第二天必auth_error; 单独签发长效令牌
+    mcp_token_expire_days: int = 90
 
     # --- LLM 扁平key(chat走litellm/juaiapi, embed/rerank走embedding/siliconflow; 存储类+ModelGateway共用) ---
     litellm_base_url: str = ""

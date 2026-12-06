@@ -1,14 +1,15 @@
 // 全局布局 - 桌面常驻侧栏(nav+历史会话) / 移动端抽屉+顶栏(h-dvh防地址栏遮挡)
-// 导航: 对话/知识库/记忆/监控; 会话列表全局可见, 点击跳/chat回填
+// 导航: 对话/知识库/记忆/监控; 会话列表全局可见, 点击跳/chat回填; 底部「MCP 接入」面板(20261206)
 
 import { NavLink, Outlet, useLocation } from "react-router-dom"
 import { useEffect, useState } from "react"
 import { motion, AnimatePresence } from "framer-motion"
-import { MessageSquare, FolderOpen, Activity, LogOut, Sparkles, Brain, Menu } from "lucide-react"
+import { MessageSquare, FolderOpen, Activity, LogOut, Sparkles, Brain, Menu, Plug } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useAuthStore } from "@/store/authStore"
 import { useChatStore } from "@/store/chatStore"
 import { SidebarSessions } from "@/components/layout/SidebarSessions"
+import { McpDialog } from "@/components/McpDialog"
 import { cn } from "@/lib/utils"
 
 const nav = [
@@ -24,6 +25,7 @@ export function RootLayout() {
   const loadSessions = useChatStore((s) => s.loadSessions)
   const location = useLocation()
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [mcpOpen, setMcpOpen] = useState(false)
 
   // 会话列表全局拉取(聊天页发送后也会刷新列表)
   useEffect(() => {
@@ -82,6 +84,17 @@ export function RootLayout() {
             size="sm"
             className="w-full justify-start text-muted-foreground"
             onClick={() => {
+              closeDrawer()
+              setMcpOpen(true)
+            }}
+          >
+            <Plug className="h-4 w-4" /> MCP 接入
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="w-full justify-start text-muted-foreground"
+            onClick={() => {
               logout()
               window.location.href = "/login"
             }}
@@ -123,6 +136,7 @@ export function RootLayout() {
           </AnimatePresence>
         </main>
       </div>
+      <McpDialog open={mcpOpen} onOpenChange={setMcpOpen} />
     </div>
   )
 }
