@@ -1,20 +1,12 @@
 # 知识库检索工具 - 优化版
 
-from typing import List, Optional
-
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
-from pydantic import BaseModel, Field
 
-
-# ponytail: 检索结果结构化输出
-class KBSearchResult(BaseModel):
-    """知识库检索结果结构化输出"""
-    query: str = Field(description="检索查询")
-    results_count: int = Field(description="结果数量")
-    documents: List[str] = Field(default_factory=list, description="检索到的文档片段")
-    success: bool = Field(description="是否成功")
-    error: Optional[str] = Field(default=None, description="错误信息")
+# ponytail: 工具返回的单片段截断(20261208: 原150字符常把中文陈述拦腰截断, ReAct/plan拿到
+# 半句话只能靠常识补全 — P0_VERIFICATION遗留待办; top_n=3 × 600 ≈ 1.8k字符, 总预算可控)。
+# 消费方: 本工具 + plan_agent的kb步骤(共用此常量, 两处口径一致)。
+SNIPPET_MAX_CHARS = 600
 
 
 @tool
@@ -29,7 +21,7 @@ async def search_kb_tool(query: str, config: RunnableConfig) -> str:
         config: 运行时配置，自动注入retriever、tenant_id、kb_ids等参数
 
     Returns:
-        str: 检索结果，每个文档片段显示前150字符，或错误信息
+        str: 检索结果，每个文档片段显示前600字符，或错误信息
 
     Examples:
         >>> await search_kb_tool.invoke("张三的工作经历", config={...})
@@ -63,11 +55,11 @@ async def search_kb_tool(query: str, config: RunnableConfig) -> str:
         # 重排序：top_n=3
         docs = await rerank(query, docs, top_n=3)
 
-        # 格式化结果
+        # 格式化结果(截断加省略号标注, 模型能分辨是片段非全文)
         results = []
         for doc in docs:
-            content = doc.content[:150]  # 前150字符
-            if len(doc.content) > 150:
+            content = doc.content[:SNIPPET_MAX_CHARS]
+            if len(doc.content) > SNIPPET_MAX_CHARS:
                 content += "..."
             results.append(f"- {content}")
 
@@ -77,4 +69,4 @@ async def search_kb_tool(query: str, config: RunnableConfig) -> str:
         return f"(检索失败: {type(e).__name__})"
 
 
-__all__ = ["search_kb_tool", "KBSearchResult"]
+__all__ = ["search_kb_tool", "SNIPPET_MAX_CHARS"]

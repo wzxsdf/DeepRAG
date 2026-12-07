@@ -1,5 +1,7 @@
 # Plan Agent - 多源编排规划Agent
 
+import asyncio
+
 from langgraph.config import get_stream_writer
 
 MAX_PLAN_STEPS = 4  # ponytail: 多源组合通常2-4步
@@ -18,6 +20,7 @@ async def run_plan_agent(retriever, question: str, tenant_id: str = "default",
     from src.retrieval.reranker import DEFAULT_RETRIEVAL_CANDIDATES, rerank
     from src.storage.protocol import RetrievalFilter
     from src.tools import calculate, get_weather, web_search
+    from src.tools.kb_search import SNIPPET_MAX_CHARS
 
     async def _exec_plan_step(step: dict) -> tuple:
         """执行单步: 返回(type, arg, result). kb走retrieve+rerank, 其余走对应工具."""
@@ -30,7 +33,12 @@ async def run_plan_agent(retriever, question: str, tenant_id: str = "default",
                 top_k=DEFAULT_RETRIEVAL_CANDIDATES,
             )
             docs = await rerank(q, docs, top_n=3)
-            return ("kb", q, "\n".join(f"- {d.content[:150]}" for d in docs) or "(无结果)")
+            # ponytail: 截断口径与kb_search工具对齐(原150字符拦腰截断, 20261208上调+省略号标注)
+            snippets = [
+                f"- {d.content[:SNIPPET_MAX_CHARS]}" + ("…" if len(d.content) > SNIPPET_MAX_CHARS else "")
+                for d in docs
+            ]
+            return ("kb", q, "\n".join(snippets) or "(无结果)")
         if t == "weather":
             c = step.get("city", "")
             return ("weather", c, await get_weather(c))
@@ -64,10 +72,11 @@ async def run_plan_agent(retriever, question: str, tenant_id: str = "default",
         except Exception:
             pass
 
-    # ② 逐步执行
+    # ② 并行执行(20261208: 原逐步串行await, planner产出的步骤相互独立无依赖边;
+    #    串行延迟=各步求和, 并行=最慢一步。gather异常语义与串行for一致: 任一步抛出即整体抛出)
+    results = await asyncio.gather(*(_exec_plan_step(s) for s in steps))
     step_results = []
-    for s in steps:
-        typ, arg, result = await _exec_plan_step(s)
+    for s, (typ, arg, result) in zip(steps, results):
         step_results.append(f"[{typ}: {arg}]\n{result}")
         if writer:
             try:

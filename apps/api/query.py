@@ -190,7 +190,11 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
          "retry_count": 0, "documents": [], "search_decision": "", "generation": "", "verification": None,
          "conversation_history": history, "kb_ids": resolved_kb_ids, "intent": "", "source": "",
          "mode": req.mode, "safety": "allow", "user_id": user_id, "memory_context": ""}, config=cfg)
-    await _persist(mysql, conv_id, user_id, req.question, values.get("generation", ""))
+    try:
+        await _persist(mysql, conv_id, user_id, req.question, values.get("generation", ""))
+    except Exception as e:
+        # 存储抖动不应打断已生成的回答: 记日志后照常返回(会话缺这一轮, 而不是整问报错)
+        log.warning("conversation_persist_failed", error=type(e).__name__, msg=str(e))
 
     docs = values.get("documents", [])
     ver = values.get("verification") or {}
@@ -252,7 +256,11 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
                         state_acc.update(update)  # 最终state累积(替代aget_state)
                     yield {"event": "step", "data": json.dumps({"node": node, **_step_detail(node, update or {})}, ensure_ascii=False)}
         values = state_acc
-        await _persist(mysql, conv_id, user_id, req.question, values.get("generation", ""))
+        try:
+            await _persist(mysql, conv_id, user_id, req.question, values.get("generation", ""))
+        except Exception as e:
+            # 存储抖动不应打断已生成的回答: 记日志后done事件照发(token已推完, 缺done前端只会挂起)
+            log.warning("conversation_persist_failed", error=type(e).__name__, msg=str(e))
         docs = values.get("documents", [])
         ver = values.get("verification") or {}
         # A1 写闭环: 入持久化队列(后台worker消费)

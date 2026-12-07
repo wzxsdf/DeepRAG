@@ -25,6 +25,11 @@ from src.storage.protocol import RetrievedDocument
 MAX_RETRY = 2  # ponytail: 自纠最大轮数, 兜底防死循环
 # ponytail: generate注入的父块上下文截断(评审修复: parent_content修复后为整组完整文本, 5条证据全注入会撑爆prompt)
 EVIDENCE_PARENT_MAX_CHARS = 1200
+# ponytail: 证据注入总预算(20261208) — 旧实现5条证据全文无上限, 长文档场景(LongBench smoke实测
+# narrativeqa单文档294块/单块数千字)单问prompt可膨胀到数万字符。超预算时后面的证据降为占位符:
+# [n]编号与state.documents保持一一对应, verifier的citations_valid校验不受影响;
+# golden短文档语料(每块数百字, 5条约2-4k字符)不触发。
+EVIDENCE_TOTAL_MAX_CHARS = 8000
 
 
 def _timed(node: str):
@@ -62,17 +67,20 @@ class AgentState(TypedDict):
     memory_context: str  # P1 长期记忆注入文本(供prompt参考, 空=无记忆)
 
 
-async def _stream_answer(messages: list[dict], llm: LLMClient) -> str:
+async def _stream_answer(messages: list[dict], llm: LLMClient | None = None) -> str:
     """流式生成回复, 逐token经stream_writer推前端(打字机); 失败兜底非流式chat.
-    ponytail: 抽自原_generate_node, 供generate/reply_direct/open_answer复用(DRY)."""
+    ponytail: 抽自原_generate_node, 供generate/reply_direct/open_answer复用(DRY).
+    llm=None时解析默认单例(20261208修复: 旧签名必传llm, plan_agent跨模块少参调用
+    TypeError被except吞掉→plan模式综合从未流式, 每次都静默走非流式兜底)."""
     from langgraph.config import get_stream_writer
+    client = llm or get_default_llm_client()
     try:
         writer = get_stream_writer()
     except Exception:
         writer = None
     parts: list[str] = []
     try:
-        async for tok in llm.chat_stream(messages):
+        async for tok in client.chat_stream(messages):
             parts.append(tok)
             if writer:
                 try:
@@ -81,15 +89,28 @@ async def _stream_answer(messages: list[dict], llm: LLMClient) -> str:
                     pass
         return "".join(parts)
     except Exception:
-        return await llm.chat(messages)
+        return await client.chat(messages)
 
 
 def _format_evidence(docs: List[RetrievedDocument]) -> str:
-    """generate/verify共用的证据格式化(评审修复: 两者必须看同一份证据, 旧verify缺父块上下文)."""
-    return "\n\n".join(
-        f"[{i+1}] {d.content}" + (f"\n(上下文: {d.parent_content[:EVIDENCE_PARENT_MAX_CHARS]})"
-                                  if d.parent_content else "")
-        for i, d in enumerate(docs))
+    """generate/verify共用的证据格式化(评审修复: 两者必须看同一份证据, 旧verify缺父块上下文).
+    20261208: 加总预算EVIDENCE_TOTAL_MAX_CHARS, 超出部分降为占位符(保[n]编号, 引用校验不受影响)."""
+    used = 0
+    parts: list[str] = []
+    for i, d in enumerate(docs):
+        budget = EVIDENCE_TOTAL_MAX_CHARS - used
+        if budget <= 100:  # 剩余空间不足一条最小陈述 → 占位保编号(引用[n]仍可寻址)
+            parts.append(f"[{i+1}] (超出证据总预算, 内容省略)")
+            continue
+        body = d.content[:budget]
+        used += len(body)
+        if d.parent_content:
+            p = d.parent_content[:min(EVIDENCE_PARENT_MAX_CHARS, EVIDENCE_TOTAL_MAX_CHARS - used)]
+            if p:
+                used += len(p)
+                body += f"\n(上下文: {p})"
+        parts.append(f"[{i+1}] {body}")
+    return "\n\n".join(parts)
 
 
 # ponytail: 入口规则路由(闲聊快通道/安全前置)已下沉到 src/agents/routing.py(整句匹配+双条件,
