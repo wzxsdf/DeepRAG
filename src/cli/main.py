@@ -43,6 +43,10 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("init-db", help="初始化MySQL表结构(幂等: 建表 + 存量表补列/补索引)")
     d.set_defaults(func=_run("src.cli.db"))
 
+    dr = sub.add_parser("doctor", help="部署环境体检(配置/MySQL/Qdrant/对象存储/模型端点; 不打印密钥)")
+    dr.add_argument("--no-call", action="store_true", help="只查配置, 不调用 LLM/embedding/rerank")
+    dr.set_defaults(func=_run("src.cli.doctor", "run_cmd"))
+
     s = sub.add_parser("seed", help="灌入演示语料到default知识库(库非空则跳过)")
     s.set_defaults(func=_run("src.cli.seed"))
 

@@ -225,6 +225,7 @@ uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v0.4.0"   
 | `deeprag bench longbench …` | 公开长文档基准 LongBench（见下节） |
 | `deeprag bench score --workspace <目录>` | 对已跑完的 LongBench 工作目录重新打分 / 出报告（不调模型） |
 | `deeprag mcp-check -- <启动命令>` | MCP stdio 全链路自检 |
+| `deeprag doctor [--no-call]` | 部署环境体检（配置 / MySQL 表与列 / Qdrant 版本与维度 / 对象存储 / 模型端点），不打印密钥；`--no-call` 只查配置 |
 
 > `scripts/` 下的旧入口（`init_mysql.py` / `run_w2_eval.py` / `aggregate_baseline.py` / `calibrate_rerank.py` / `test_mcp_stdio.py`）全部保留，参数不变，内部转调上面的子命令。
 
