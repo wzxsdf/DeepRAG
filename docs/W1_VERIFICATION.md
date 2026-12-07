@@ -1,5 +1,7 @@
 # W1 验证指南
 
+> ⚠️ 历史记录：2026-08 的阶段验收，按当时状态如实存档；技术栈与数字不代表现状（演进见 [CHANGELOG](../CHANGELOG.md) 与 docs/trials/）。
+
 ## 方案A:本地有Docker(推荐)
 
 ```powershell

@@ -1,5 +1,7 @@
 # DeepRAG 设计文档
 
+> ⚠️ 存档说明：本文写于 2026-08，反映当时状态。文中 Celery / Docling / litellm 等描述已在后续版本移除或替换（入库现为 API 进程内异步 + PyMuPDF 解析，LLM 接入走 langchain init_chat_model），现状以 [README](README.md) 与 [CHANGELOG](CHANGELOG.md) 为准。
+
 > 企业级 Agentic RAG 知识与故障诊断平台 · 聚焦版(MVP)
 >
 > **目标**:2-3 周交付可演示、可量化的 Agentic RAG,简历主打 AI/Agent 方向。

@@ -1,5 +1,7 @@
 # DeepRAG API 参考文档
 
+> ⚠️ 存档说明：本文写于 2026-08，接口可能已有增改；权威口径以运行时的 OpenAPI（http://localhost:8000/docs）为准。
+
 > 完整的 RESTful API 文档，基于 FastAPI 自动生成 OpenAPI 3.1 规范
 
 ## 📖 文档访问

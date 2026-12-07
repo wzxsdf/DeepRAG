@@ -1,5 +1,7 @@
 # DeepRAG — 简历项目材料
 
+> ⚠️ 存档说明：本文写于 2026-08，其中 Celery / Docling 等技术栈描述已过时（现分别替换为 API 进程内异步 / PyMuPDF），引用前请对照 [README](../README.md) 的最新数字。
+
 > AI/Agent 工程师方向。所有指标来自可复现的 Golden Dataset 消融实验（`docs/w2_ablation.csv`），无编造。
 
 ## 一、项目描述（简历用）

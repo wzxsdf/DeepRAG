@@ -1,5 +1,7 @@
 # DeepRAG W2 验证报告（混合检索 + 精简 Agentic RAG）
 
+> ⚠️ 历史记录：2026-08 的阶段验收，按当时状态如实存档；技术栈与数字不代表现状（演进见 [CHANGELOG](../CHANGELOG.md) 与 docs/trials/）。
+
 > 范围：精简可演示版。完整状态机的 Planner 多跳 DAG / HITL / Checkpoint 持久化留后续。
 
 ## 一、交付物

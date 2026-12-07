@@ -1,5 +1,7 @@
 # 后端 API 与存储栈
 
+> ⚠️ 存档说明：本文写于 2026-08，存储栈描述部分已过时（如 litellm 已换 langchain init_chat_model 网关），现状以 [README](../../README.md) 为准。
+
 > 后端全景 + infra 分层架构（阶段 1-5 重构成果）。涉及 `apps/api/*`、`src/core/*`、`src/domain/*`、`src/storage/*`、`src/security/auth.py`。
 
 ## 一、分层架构（infra 重构后）
