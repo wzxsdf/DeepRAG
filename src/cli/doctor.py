@@ -326,9 +326,9 @@ async def probe_models(settings, timeout: float = PROBE_TIMEOUT_S) -> Check:
             problems.append(f"rerank: {type(e).__name__}: {str(e)[:160]}")
 
     if problems:
-        return Check("LLM / embedding / rerank", False, "; ".join(problems),
+        return Check("LLM / embedding / rerank 探测", False, "; ".join(problems),
                      "检查端点地址/key/模型名; 只想查配置可加 --no-call")
-    return Check("LLM / embedding / rerank", True, ", ".join(notes))
+    return Check("LLM / embedding / rerank 探测", True, ", ".join(notes))
 
 
 # ---------------------------------------------------------------- 编排 / 输出
@@ -345,6 +345,10 @@ def format_report(checks: list[Check], secrets: tuple[str, ...] = ()) -> str:
 
 
 async def run(no_call: bool = False) -> list[Check]:
+    # 豁免回环地址走系统代理, 避免本机 Qdrant/端点探测拿到代理返回的误导性 502;
+    # 不影响需要代理才能到达的远程端点, 与 bench / calibrate-rerank 口径一致。
+    os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,::1")
+
     from src.core.config import get_settings
     from src.core.env import load_project_env
 
