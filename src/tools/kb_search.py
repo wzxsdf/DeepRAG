@@ -1,10 +1,10 @@
 # 知识库检索工具 - 优化版
 
 from typing import List, Optional
-from pydantic import BaseModel, Field
 
-from langchain_core.tools import tool
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import tool
+from pydantic import BaseModel, Field
 
 
 # ponytail: 检索结果结构化输出
@@ -40,8 +40,8 @@ async def search_kb_tool(query: str, config: RunnableConfig) -> str:
         "- 公司主要产品包括AI助手、数据分析平台..."
         "- 产品客户群体覆盖金融、医疗、教育等领域..."
     """
-    from src.storage.protocol import RetrievalFilter
     from src.retrieval.reranker import DEFAULT_RETRIEVAL_CANDIDATES, rerank
+    from src.storage.protocol import RetrievalFilter
 
     cfg = (config or {}).get("configurable", {})
     retriever = cfg.get("retriever")

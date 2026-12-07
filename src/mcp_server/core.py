@@ -72,8 +72,9 @@ async def list_visible_kbs(deps: McpDeps) -> list[dict]:
 async def _resolve_kb_ids(deps: McpDeps, kb_ids: list[str] | None) -> list[str]:
     """与apps.api.query._resolve_query_kb_ids同一安全口径: 显式则逐个校验可见性, 空则解析可见库."""
     from fastapi import HTTPException  # ensure_kb_readable抛HTTPException, 统一转McpAuthError语义
-    from src.storage.repositories import KBRepository
+
     from apps.api.access import ensure_kb_readable
+    from src.storage.repositories import KBRepository
     if kb_ids:
         for kb_id in kb_ids:
             try:

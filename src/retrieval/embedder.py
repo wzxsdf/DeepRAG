@@ -1,7 +1,8 @@
 # ponytail: query的dense embedding, 复用SiliconFlow BGE-M3 (单条+重试)
 
-import os
 import asyncio
+import os
+
 import httpx
 
 from src.core.env import load_project_env

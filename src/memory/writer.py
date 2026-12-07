@@ -10,6 +10,8 @@
 
 from src.core.logging import log
 
+WRITE_DEDUP_THRESHOLD = 0.95  # ponytail: 高阈值, 仅近乎重复才覆盖, 避免误并
+
 
 class MemoryWriter:
     """记忆写入器 — 即插即用组件。
@@ -80,7 +82,6 @@ class MemoryWriter:
 
         防并发写相似内容(同用户连续表达同一偏好时, 覆盖而非累积)。
         """
-        WRITE_DEDUP_THRESHOLD = 0.95  # ponytail: 高阈值, 仅近乎重复才覆盖, 避免误并
         try:
             existing = await self.long_term_store.search_with_scores(user_id, summary, top_k=1)
             if existing and existing[0].get("score", 0) >= WRITE_DEDUP_THRESHOLD:

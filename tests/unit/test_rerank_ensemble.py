@@ -2,7 +2,7 @@
 # 关键语义: 两模型排序可能不同, 分数必须按chunk_id映射(位置zip会错配)
 import pytest
 
-import src.retrieval.reranker as RR
+import src.retrieval.reranker as rr
 from src.core.config import get_settings
 from src.storage.protocol import RetrievedDocument
 
@@ -59,8 +59,8 @@ async def test_ensemble_overrides_scores_by_chunk_id(monkeypatch):
         async def post(self, url, headers=None, json=None):
             return fake_post(json["model"])
 
-    monkeypatch.setattr(RR.httpx, "AsyncClient", FakeClient)
-    out = await RR.rerank("测试问题", docs, top_n=3)
+    monkeypatch.setattr(rr.httpx, "AsyncClient", FakeClient)
+    out = await rr.rerank("测试问题", docs, top_n=3)
     assert calls == ["Qwen/Qwen3-Reranker-4B", "BAAI/bge-reranker-v2-m3"], "先排序后refuser"
     assert [d.chunk_id for d in out] == ["A", "B", "C"], "顺序必须保留排序模型的结果"
     assert [d.score for d in out] == [0.05, 0.01, 0.90], "分数必须按chunk_id覆写为refuser分布"
@@ -112,8 +112,8 @@ async def test_ensemble_scores_exact_ranked_subset(monkeypatch):
                 refuser_payload_seen.append(list(json["documents"]))  # 记录refuser实际收到的文档集
             return fake_post(json["model"])
 
-    monkeypatch.setattr(RR.httpx, "AsyncClient", FakeClient)
-    out = await RR.rerank("测试问题", docs, top_n=5)
+    monkeypatch.setattr(rr.httpx, "AsyncClient", FakeClient)
+    out = await rr.rerank("测试问题", docs, top_n=5)
     # refuser收到的必须是排序结果的5个文档(不是候选池6个) — 修前会收到6个漏掉排序选中的部分
     assert refuser_payload_seen and len(refuser_payload_seen[0]) == 5, \
         f"refuser必须收到排序结果全集: got {refuser_payload_seen}"
@@ -147,8 +147,8 @@ async def test_ensemble_disabled_single_call(monkeypatch):
         async def post(self, url, headers=None, json=None):
             return fake_post(json["model"])
 
-    monkeypatch.setattr(RR.httpx, "AsyncClient", FakeClient)
-    out = await RR.rerank("测试问题", docs, top_n=1)
+    monkeypatch.setattr(rr.httpx, "AsyncClient", FakeClient)
+    out = await rr.rerank("测试问题", docs, top_n=1)
     assert calls == [s.rerank_model], "开关关闭只调排序模型一次"
     assert out[0].retrieval_source == "rerank"
 
@@ -183,8 +183,8 @@ async def test_ensemble_refuser_failure_degrades_gracefully(monkeypatch):
         async def post(self, url, headers=None, json=None):
             return fake_post(json["model"])
 
-    monkeypatch.setattr(RR.httpx, "AsyncClient", FakeClient)
-    out = await RR.rerank("测试问题", docs, top_n=2)
+    monkeypatch.setattr(rr.httpx, "AsyncClient", FakeClient)
+    out = await rr.rerank("测试问题", docs, top_n=2)
     assert [d.chunk_id for d in out] == ["A", "B"]
     assert out[0].score == 0.99 and out[0].retrieval_source == "rerank", \
         "refuser失败必须保留排序模型分数与来源标记"

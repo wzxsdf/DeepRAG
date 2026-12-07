@@ -1,11 +1,11 @@
 # 搜索工具 - 优化版
 
-import httpx
 import os
-from typing import Optional, List
-from pydantic import BaseModel, Field
+from typing import List, Optional
 
+import httpx
 from langchain_core.tools import tool
+from pydantic import BaseModel, Field
 
 
 # ponytail: 搜索结果结构化输出

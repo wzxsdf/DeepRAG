@@ -3,7 +3,6 @@
 
 from dataclasses import dataclass
 
-
 # ============ 实体(对应单表) ============
 
 @dataclass

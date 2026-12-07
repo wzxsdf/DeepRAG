@@ -1,18 +1,26 @@
 # ponytail: CRAG + 多跳(route) + LangGraph 1.x Command声明式路由(替代add_conditional_edges)
 
-import time
 import functools
-from typing import TypedDict, List, Any
-from langgraph.graph import StateGraph, START, END
+import time
+from typing import Any, List, TypedDict
+
+from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
 from src.agents.routing import classify_chitchat, needs_query_rewrite, safety_prefilter
-from src.core.llm.client import LLMClient, get_default_llm_client
 from src.core.config import get_settings
-from src.prompts import (GRADER_BATCH_PROMPT, GENERATOR_PROMPT, VERIFIER_PROMPT, REWRITE_PROMPT,
-    QUERY_PRE_REWRITE_PROMPT, CHITCHAT_PROMPT, AGENT_COMPLEX_JUDGE_PROMPT)
-from src.storage.protocol import RetrievedDocument
+from src.core.llm.client import LLMClient, get_default_llm_client
 from src.core.logging import log
+from src.prompts import (
+    AGENT_COMPLEX_JUDGE_PROMPT,
+    CHITCHAT_PROMPT,
+    GENERATOR_PROMPT,
+    GRADER_BATCH_PROMPT,
+    QUERY_PRE_REWRITE_PROMPT,
+    REWRITE_PROMPT,
+    VERIFIER_PROMPT,
+)
+from src.storage.protocol import RetrievedDocument
 
 MAX_RETRY = 2  # ponytail: 自纠最大轮数, 兜底防死循环
 # ponytail: generate注入的父块上下文截断(评审修复: parent_content修复后为整组完整文本, 5条证据全注入会撑爆prompt)

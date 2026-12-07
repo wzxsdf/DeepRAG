@@ -20,7 +20,6 @@ import pytest
 
 from src.mcp_server.core import McpAuthError
 
-
 # ---------- 1. 配置定位: DEEPRAG_ENV_FILE ----------
 
 

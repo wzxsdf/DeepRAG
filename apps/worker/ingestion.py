@@ -26,7 +26,7 @@ async def _update_status(version_id, version_status, job_status=None, error=None
 
 async def ingest_document(version_id: str, oss_key: str, kb_id: str = "default", document_id: str = "", tenant_id: str = "default"):
     """完整入库并在成功后原子激活版本、失效租户查询缓存."""
-    from apps.worker.ingestion_core import parse_document_from_oss, index_chunks_to_qdrant
+    from apps.worker.ingestion_core import index_chunks_to_qdrant, parse_document_from_oss
     try:
         await _update_status(version_id, "PARSING", "RUNNING", job_stage="PARSING")
         parsed = await parse_document_from_oss(version_id, oss_key)
@@ -34,9 +34,9 @@ async def ingest_document(version_id: str, oss_key: str, kb_id: str = "default",
         await index_chunks_to_qdrant(version_id, parsed["parsed_key"], kb_id=kb_id, document_id=document_id,
                                      tenant_id=tenant_id)
         await _update_status(version_id, "INDEXED", "RUNNING", job_stage="INDEXED")
+        from src.cache import get_hybrid_cache
         from src.storage.mysql import MySQLStore
         from src.storage.repositories import DocumentRepository
-        from src.cache import get_hybrid_cache
         mysql = MySQLStore(host=os.getenv("MYSQL_HOST"), port=int(os.getenv("MYSQL_PORT")),
                            db=os.getenv("MYSQL_DATABASE", os.getenv("MYSQL_DB", "deeprag")),
                            user=os.getenv("MYSQL_USER"), password=os.getenv("MYSQL_PASSWORD"))

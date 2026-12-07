@@ -1,18 +1,19 @@
 # ponytail: /query + /query/stream(SSE Agent节点进度流) + 多轮持久化(带user_id). 经Repository
+import asyncio
 import json
 import uuid
-import asyncio
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
+from apps.api.access import ensure_kb_readable
+from src.cache import get_hybrid_cache
+from src.core.lifespan import get_graph, get_memory_manager, get_memory_queue, get_mysql
+from src.core.logging import log
+from src.security.auth import get_current_user
 from src.storage.mysql import MySQLStore
 from src.storage.repositories import ConversationRepository, KBRepository
-from src.security.auth import get_current_user
-from apps.api.access import ensure_kb_readable
-from src.core.lifespan import get_graph, get_mysql, get_memory_manager, get_memory_queue
-from src.core.logging import log
-from src.cache import get_hybrid_cache
 
 router = APIRouter(prefix="/api/v1", tags=["query"])
 

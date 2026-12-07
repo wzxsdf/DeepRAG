@@ -5,7 +5,7 @@
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 
-from src.core.config import get_settings, Settings
+from src.core.config import Settings, get_settings
 from src.core.logging import log
 
 

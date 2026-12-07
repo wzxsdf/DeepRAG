@@ -19,7 +19,7 @@ bash start.sh                           # 后端:8000 + 前端:5173
 
 ```bash
 python -m pytest tests -q               # 单元测试(不依赖外部服务)
-ruff check --select E9,F src apps       # 运行时错误lint
+ruff check src apps tests               # lint(CI同口径: pyproject项目规则)
 cd web && npm run build                 # 涉及前端时
 ```
 

@@ -1,7 +1,8 @@
 # ponytail: MySQL执行层 — 连接池 + 通用execute/fetch/fetchrow/事务; 领域SQL下沉到Repository(阶段4)
 
-import aiomysql
 from typing import Optional
+
+import aiomysql
 
 from src.core.config import MySQLCfg
 

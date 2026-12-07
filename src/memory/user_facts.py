@@ -10,7 +10,6 @@
 
 from src.core.logging import log
 
-
 # C1: 标准key → 同义词列表(归一化映射, 防 preferred_lang/language_pref 等碎片化)
 _FACT_KEY_ALIASES: dict[str, list[str]] = {
     "preferred_language": ["preferred_lang", "language_pref", "prog_lang", "language", "编程语言", "语言偏好", "lang"],

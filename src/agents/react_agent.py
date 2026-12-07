@@ -1,7 +1,7 @@
 # ReAct Agent - 工具调用闭环Agent
 
-from langgraph.config import get_stream_writer
 from langchain_core.messages import ToolMessage
+from langgraph.config import get_stream_writer
 
 
 async def run_react_agent(retriever, question: str, tenant_id: str = "default",

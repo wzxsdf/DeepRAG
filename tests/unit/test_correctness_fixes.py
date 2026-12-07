@@ -18,7 +18,6 @@ import pytest
 from src.agents.routing import classify_chitchat, safety_prefilter
 from src.cache.query_cache import QueryCache
 
-
 # ---------- 1. 闲聊快通道: 整句匹配 ----------
 
 @pytest.mark.parametrize("question", [
@@ -68,7 +67,7 @@ def test_safety_allows_legit_security_topics(question):
 @pytest.mark.asyncio
 async def test_rerank_backend_local_onnx_dispatch(monkeypatch):
     """rerank_backend=local_onnx → 委派rerank_local(按local排序返回)."""
-    import src.retrieval.reranker as RR
+    import src.retrieval.reranker as rr
     from src.core.config import get_settings
     from src.storage.protocol import RetrievedDocument
 
@@ -88,7 +87,7 @@ async def test_rerank_backend_local_onnx_dispatch(monkeypatch):
     s = get_settings()
     monkeypatch.setattr(s, "rerank_backend", "local_onnx")
 
-    out = await RR.rerank("测试问题", docs, top_n=5)
+    out = await rr.rerank("测试问题", docs, top_n=5)
     assert [d.chunk_id for d in out] == ["c1"], "local_onnx后端必须按local排序返回"
     assert out[0].retrieval_source == "rerank_local"
 
@@ -96,7 +95,7 @@ async def test_rerank_backend_local_onnx_dispatch(monkeypatch):
 @pytest.mark.asyncio
 async def test_rerank_backend_local_onnx_failure_falls_back(monkeypatch):
     """local_onnx后端异常(模型缺失等) → 回退原序不阻塞(与api后端兜底语义一致)."""
-    import src.retrieval.reranker as RR
+    import src.retrieval.reranker as rr
     from src.core.config import get_settings
     from src.storage.protocol import RetrievedDocument
 
@@ -112,7 +111,7 @@ async def test_rerank_backend_local_onnx_failure_falls_back(monkeypatch):
     s = get_settings()
     monkeypatch.setattr(s, "rerank_backend", "local_onnx")
 
-    out = await RR.rerank("测试问题", docs, top_n=5)
+    out = await rr.rerank("测试问题", docs, top_n=5)
     assert [d.chunk_id for d in out] == ["c2", "c1"], "失败必须回退去重后的原序"
     assert all(d.retrieval_source == "hybrid_rrf" for d in out), "回退时不得篡改retrieval_source"
 
@@ -122,9 +121,9 @@ async def test_rerank_backend_local_onnx_failure_falls_back(monkeypatch):
 @pytest.mark.asyncio
 async def test_grade_threshold_shortcircuit_skips_grader(monkeypatch):
     """rerank分数低于阈值 → 直接降级且不调grader LLM(P1②拒答校准, 堵低分证据硬答的幻觉路径)."""
-    import src.agents.graph as G
-    import src.agents.react_agent as RA
-    import src.retrieval.reranker as RR
+    import src.agents.graph as g
+    import src.agents.react_agent as ra
+    import src.retrieval.reranker as rr
     from src.storage.protocol import RetrievedDocument
 
     class FakeRetriever:
@@ -146,10 +145,10 @@ async def test_grade_threshold_shortcircuit_skips_grader(monkeypatch):
                          history=None, memory_context=""):
         return {"generation": "常识回答", "source": "fallback_unverified"}
 
-    monkeypatch.setattr(RR, "rerank", fake_rerank)
+    monkeypatch.setattr(rr, "rerank", fake_rerank)
     monkeypatch.setattr("src.core.llm.chat", fake_chat)
     monkeypatch.setattr("src.core.llm.chat_stream", fake_chat_stream)
-    monkeypatch.setattr(RA, "run_react_agent", fake_react)
+    monkeypatch.setattr(ra, "run_react_agent", fake_react)
 
     grader_called = []
 
@@ -159,7 +158,7 @@ async def test_grade_threshold_shortcircuit_skips_grader(monkeypatch):
 
     monkeypatch.setattr("src.core.llm.chat_json", must_not_call)
 
-    graph = G.build_graph(FakeRetriever())
+    graph = g.build_graph(FakeRetriever())
     state = {"question": "特斯拉Model Y的续航是多少公里?", "query": "特斯拉Model Y的续航是多少公里?",
              "tenant_id": "default", "retry_count": 0, "documents": [], "search_decision": "",
              "generation": "", "verification": None, "conversation_history": [], "kb_ids": [],
@@ -173,9 +172,9 @@ async def test_grade_threshold_shortcircuit_skips_grader(monkeypatch):
 @pytest.mark.asyncio
 async def test_grade_fallback_clears_documents(monkeypatch):
     """证据全被判无关 → 转tool_agent兜底时documents必须清空, API层citations不再返回无关文档."""
-    import src.agents.graph as G
-    import src.agents.react_agent as RA
-    import src.retrieval.reranker as RR
+    import src.agents.graph as g
+    import src.agents.react_agent as ra
+    import src.retrieval.reranker as rr
     from src.storage.protocol import RetrievedDocument
 
     seq = [0]
@@ -201,17 +200,17 @@ async def test_grade_fallback_clears_documents(monkeypatch):
                          history=None, memory_context=""):
         return {"generation": "ReAct回答", "source": "tool"}
 
-    monkeypatch.setattr(RR, "rerank", fake_rerank)
+    monkeypatch.setattr(rr, "rerank", fake_rerank)
     monkeypatch.setattr("src.core.llm.chat", fake_chat)
     monkeypatch.setattr("src.core.llm.chat_stream", fake_chat_stream)
-    monkeypatch.setattr(RA, "run_react_agent", fake_react)
+    monkeypatch.setattr(ra, "run_react_agent", fake_react)
 
     async def j_irrelevant(messages, temperature=0.0, schema=None, purpose='fast'):
         return {"grades": [{"index": 1, "relevant": False}]}
 
     monkeypatch.setattr("src.core.llm.chat_json", j_irrelevant)
 
-    graph = G.build_graph(FakeRetriever())
+    graph = g.build_graph(FakeRetriever())
     state = {"question": "知识库里的问题", "query": "知识库里的问题", "tenant_id": "default",
              "retry_count": 0, "documents": [], "search_decision": "", "generation": "",
              "verification": None, "conversation_history": [], "kb_ids": [], "intent": "",

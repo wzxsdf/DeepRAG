@@ -1,16 +1,18 @@
 # ponytail: 最小化API, 挂载路由; lifespan装配共享resources
 
-from fastapi import FastAPI, Depends
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from src.core.lifespan import lifespan, get_resources
+from src.core.config import get_settings
+from src.core.lifespan import get_resources, lifespan
 from src.core.logging import setup_logging
+
+from .auth import router as auth_router
+from .conversations import router as conversations_router
 from .documents import router as documents_router
 from .kb import router as kb_router
-from .query import router as query_router
-from .auth import router as auth_router
 from .monitor import router as monitor_router
-from .conversations import router as conversations_router
+from .query import router as query_router
 from .uploads_local import router as uploads_local_router
 
 setup_logging()  # ponytail: 尽早配置structlog(任何log前)
@@ -61,7 +63,6 @@ app = FastAPI(
 )
 # ponytail: CORS允许来源配置化(20261204, env API_CORS_ORIGINS逗号分隔) — 原写死localhost, 前端部署到
 # 任何其他域名都需要改代码。allow_credentials=True要求来源显式列出(不能通配*)
-from src.core.config import get_settings
 _cors_origins = [o.strip() for o in get_settings().api_cors_origins.split(",") if o.strip()]
 app.add_middleware(CORSMiddleware,
     allow_origins=_cors_origins or ["http://localhost:5173"],
@@ -113,6 +114,7 @@ async def health(res=Depends(get_resources)):
 
 if __name__ == "__main__":
     import uvicorn
+
     from src.core.config import get_settings
     s = get_settings()
     uvicorn.run(app, host=s.api_host, port=s.api_port)

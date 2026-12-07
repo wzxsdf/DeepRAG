@@ -1,8 +1,8 @@
 # ponytail: 只定义W1需要的方法,不预埋V2
 
-from typing import Protocol, runtime_checkable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
+
 
 @dataclass
 class RetrievalFilter:

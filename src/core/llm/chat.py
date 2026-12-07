@@ -3,9 +3,9 @@
 import json
 import re
 from typing import Any, Optional
-from pydantic import create_model
 
-from langchain_core.messages import HumanMessage, SystemMessage, AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from pydantic import create_model
 
 from src.core.llm.gateway import get_gateway
 
@@ -222,7 +222,7 @@ def _parse_json(content: str) -> dict:
         content = _fix_common_json_errors(content)
         try:
             return json.loads(content)
-        except:
+        except Exception:
             return {
                 "error": f"JSON解析失败: {str(e)}",
                 "raw_content": content[:200]

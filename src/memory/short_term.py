@@ -8,10 +8,9 @@
 # 对应设计文档 docs/MEMORY_LAYER_DESIGN.md §6.2(P0主方案: 滑动窗口 + 摘要)。
 
 from dataclasses import dataclass
-from typing import Callable, Awaitable, Optional
+from typing import Awaitable, Callable, Optional
 
 from src.core.logging import log
-
 
 # ponytail: token 估算 — 4字符≈1token(中英混合经验值, 避免引tiktoken依赖)
 CHARS_PER_TOKEN = 4

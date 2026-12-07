@@ -30,8 +30,9 @@ jobs:
             qdrant-client httpx langgraph langchain oss2 \
             fastapi passlib python-jose aiomysql sse-starlette
 
-      - name: Runtime-error lint (E9/F on src+apps)
-        run: ruff check --select E9,F src apps
+      # 20261207 lint口径对齐pyproject(原只跑E9,F兜底): 项目规则E,F,I,N,W全开(src+apps+tests)
+      - name: Lint (project rules from pyproject)
+        run: ruff check src apps tests
 
       - name: Unit tests
         run: python -m pytest tests -q

@@ -1,7 +1,9 @@
 # ponytail: Agent中间件层 - 优化版，增强审计和可观测性
 
 from typing import Any, Dict, Optional
+
 from langchain.agents.middleware import AgentMiddleware
+
 from src.core.logging import log
 
 

@@ -1,11 +1,11 @@
 # ponytail: 入库核心逻辑(不依赖Celery),供测试和任务调用
 
+import asyncio
+import hashlib
+import json
 import os
 import uuid
-import hashlib
-import asyncio
-import json
-from typing import List, Dict
+from typing import Dict, List
 
 from src.core.env import load_project_env
 
@@ -25,10 +25,10 @@ async def get_embeddings_siliconflow(texts: List[str]) -> List[List[float]]:
     api_url = f"{EMBEDDING_BASE_URL}/embeddings"
     headers = {"Authorization": f"Bearer {EMBEDDING_API_KEY}", "Content-Type": "application/json"}
     out: List[List[float]] = [None] * len(texts)  # ponytail: 预分配按 index 回填(批内index 0-based)
-    BS = 32
+    batch_size = 32
     async with httpx.AsyncClient(timeout=60) as client:
-        for i in range(0, len(texts), BS):
-            batch = texts[i:i + BS]
+        for i in range(0, len(texts), batch_size):
+            batch = texts[i:i + batch_size]
             payload = {"model": EMBEDDING_MODEL, "input": batch, "encoding_format": "float"}
             response = await client.post(api_url, json=payload, headers=headers)
             response.raise_for_status()
@@ -137,8 +137,8 @@ async def index_chunks_to_qdrant(version_id: str, parsed_key: str, kb_id: str = 
     仍固定default租户, 传参是为未来真租户分配时入库/检索口径一致, 检索侧已按tenant过滤)."""
     from src.core.config import get_settings
     from src.storage.factory import build_object_store
-    from src.storage.qdrant_store import QdrantWriter
     from src.storage.mysql import MySQLStore
+    from src.storage.qdrant_store import QdrantWriter
     from src.storage.repositories import ChunkRepository
 
     # 读解析产物(对象存储按STORAGE_BACKEND装配, 原手搭OssStore已收口)

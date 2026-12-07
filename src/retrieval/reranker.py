@@ -1,10 +1,11 @@
 # ponytail: BGE-Reranker精排, SiliconFlow /rerank (已验证可用); 失败回退原序不阻塞
 
-import httpx
 from typing import List
 
-from src.storage.protocol import RetrievedDocument
+import httpx
+
 from src.core.logging import log
+from src.storage.protocol import RetrievedDocument
 
 DEFAULT_RETRIEVAL_CANDIDATES = 20
 

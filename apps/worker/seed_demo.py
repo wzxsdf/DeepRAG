@@ -21,8 +21,12 @@ def _demo_uuid(*parts) -> str:
 async def seed_demo_if_empty(mysql, qdrant, oss, settings: Settings) -> int:
     """default库为空 → 灌入golden语料, 返回灌入文档数; 非空返回0(幂等跳过)."""
     from src.evaluation.golden import DOCUMENTS
-    from src.storage.repositories import (KBRepository, DocumentRepository,
-                                          DocumentVersionRepository, ChunkRepository)
+    from src.storage.repositories import (
+        ChunkRepository,
+        DocumentRepository,
+        DocumentVersionRepository,
+        KBRepository,
+    )
 
     # ① default公共库(owner NULL, 全体登录用户可见) — 先查再建(KBRepository.create是普通INSERT,
     #    存量库可能已有隐式default行, 直接建会主键冲突)

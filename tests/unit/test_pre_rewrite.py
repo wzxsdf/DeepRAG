@@ -7,7 +7,6 @@ import pytest
 
 from src.agents.routing import needs_query_rewrite
 
-
 # ---------- 0. 门控规则(纯函数): 口语命中/关键词直通/多轮强制 ----------
 
 
@@ -46,8 +45,8 @@ def test_gate_empty_question():
 
 @pytest.mark.asyncio
 async def test_kb_pre_rewrite_feeds_rewritten_query_to_retrieve(monkeypatch):
-    import src.agents.graph as G
-    import src.retrieval.reranker as RR
+    import src.agents.graph as g
+    import src.retrieval.reranker as rr
     from src.storage.protocol import RetrievedDocument
 
     captured: list[str] = []
@@ -76,12 +75,12 @@ async def test_kb_pre_rewrite_feeds_rewritten_query_to_retrieve(monkeypatch):
             return {"grounded": True, "citations_valid": True, "enough_evidence": True, "issue": "ok"}
         return {"grades": [{"index": 1, "relevant": True}]}  # grader
 
-    monkeypatch.setattr(RR, "rerank", fake_rerank)
+    monkeypatch.setattr(rr, "rerank", fake_rerank)
     monkeypatch.setattr("src.core.llm.chat", fake_chat)
     monkeypatch.setattr("src.core.llm.chat_stream", fake_chat_stream)
     monkeypatch.setattr("src.core.llm.chat_json", fake_chat_json)
 
-    graph = G.build_graph(FakeRetriever())
+    graph = g.build_graph(FakeRetriever())
     state = {"question": "那个分词的库咋用的来着?", "query": "那个分词的库咋用的来着?",
              "tenant_id": "default", "retry_count": 0, "documents": [], "search_decision": "",
              "generation": "", "verification": None, "conversation_history": [], "kb_ids": [],
@@ -98,8 +97,8 @@ async def test_kb_pre_rewrite_feeds_rewritten_query_to_retrieve(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_kb_pre_rewrite_gate_skips_keyword_query(monkeypatch):
-    import src.agents.graph as G
-    import src.retrieval.reranker as RR
+    import src.agents.graph as g
+    import src.retrieval.reranker as rr
     from src.storage.protocol import RetrievedDocument
 
     captured: list[str] = []
@@ -126,13 +125,13 @@ async def test_kb_pre_rewrite_gate_skips_keyword_query(monkeypatch):
             return {"grounded": True, "citations_valid": True, "enough_evidence": True, "issue": "ok"}
         return {"grades": [{"index": 1, "relevant": True}]}
 
-    monkeypatch.setattr(RR, "rerank", fake_rerank)
+    monkeypatch.setattr(rr, "rerank", fake_rerank)
     monkeypatch.setattr("src.core.llm.chat", must_not_chat)
     monkeypatch.setattr("src.core.llm.chat_stream", fake_chat_stream)
     monkeypatch.setattr("src.core.llm.chat_json", fake_chat_json)
     # 真实settings: gate默认开
 
-    graph = G.build_graph(FakeRetriever())
+    graph = g.build_graph(FakeRetriever())
     state = {"question": "BGE-M3输出的dense向量是多少维?", "query": "BGE-M3输出的dense向量是多少维?",
              "tenant_id": "default", "retry_count": 0, "documents": [], "search_decision": "",
              "generation": "", "verification": None, "conversation_history": [], "kb_ids": [],
@@ -149,8 +148,8 @@ async def test_kb_pre_rewrite_gate_skips_keyword_query(monkeypatch):
 @pytest.mark.asyncio
 async def test_build_graph_uses_injected_llm_client():
     """注入自定义LLMClient子类 → 节点必须走注入实例(port生效), 无需全局打桩."""
-    import src.agents.graph as G
-    import src.retrieval.reranker as RR
+    import src.agents.graph as g
+    import src.retrieval.reranker as rr
     from src.core.llm.client import LLMClient
     from src.storage.protocol import RetrievedDocument
 
@@ -181,9 +180,9 @@ async def test_build_graph_uses_injected_llm_client():
         return docs
 
     monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr(RR, "rerank", fake_rerank)  # rerank不在LLM port面, 保持模块打桩
+    monkeypatch.setattr(rr, "rerank", fake_rerank)  # rerank不在LLM port面, 保持模块打桩
     try:
-        graph = G.build_graph(FakeRetriever(), llm=RecordingLLM())
+        graph = g.build_graph(FakeRetriever(), llm=RecordingLLM())
         state = {"question": "那个分词的库咋用的来着?", "query": "那个分词的库咋用的来着?",
                  "tenant_id": "default", "retry_count": 0, "documents": [], "search_decision": "",
                  "generation": "", "verification": None, "conversation_history": [], "kb_ids": [],
@@ -203,8 +202,8 @@ async def test_build_graph_uses_injected_llm_client():
 
 @pytest.mark.asyncio
 async def test_kb_pre_rewrite_disabled_keeps_original_query(monkeypatch):
-    import src.agents.graph as G
-    import src.retrieval.reranker as RR
+    import src.agents.graph as g
+    import src.retrieval.reranker as rr
     from src.storage.protocol import RetrievedDocument
 
     captured: list[str] = []
@@ -231,14 +230,14 @@ async def test_kb_pre_rewrite_disabled_keeps_original_query(monkeypatch):
             return {"grounded": True, "citations_valid": True, "enough_evidence": True, "issue": "ok"}
         return {"grades": [{"index": 1, "relevant": True}]}
 
-    monkeypatch.setattr(RR, "rerank", fake_rerank)
+    monkeypatch.setattr(rr, "rerank", fake_rerank)
     monkeypatch.setattr("src.core.llm.chat", must_not_chat)
     monkeypatch.setattr("src.core.llm.chat_stream", fake_chat_stream)
     monkeypatch.setattr("src.core.llm.chat_json", fake_chat_json)
-    monkeypatch.setattr(G, "get_settings",
+    monkeypatch.setattr(g, "get_settings",
                         lambda: SimpleNamespace(retrieval_query_rewrite=False, retrieval_min_score=0.30))
 
-    graph = G.build_graph(FakeRetriever())
+    graph = g.build_graph(FakeRetriever())
     state = {"question": "那个分词的库咋用的来着?", "query": "那个分词的库咋用的来着?",
              "tenant_id": "default", "retry_count": 0, "documents": [], "search_decision": "",
              "generation": "", "verification": None, "conversation_history": [], "kb_ids": [],
@@ -254,8 +253,8 @@ async def test_kb_pre_rewrite_disabled_keeps_original_query(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_kb_pre_rewrite_failure_falls_back(monkeypatch):
-    import src.agents.graph as G
-    import src.retrieval.reranker as RR
+    import src.agents.graph as g
+    import src.retrieval.reranker as rr
     from src.storage.protocol import RetrievedDocument
 
     captured: list[str] = []
@@ -282,12 +281,12 @@ async def test_kb_pre_rewrite_failure_falls_back(monkeypatch):
             return {"grounded": True, "citations_valid": True, "enough_evidence": True, "issue": "ok"}
         return {"grades": [{"index": 1, "relevant": True}]}
 
-    monkeypatch.setattr(RR, "rerank", fake_rerank)
+    monkeypatch.setattr(rr, "rerank", fake_rerank)
     monkeypatch.setattr("src.core.llm.chat", broken_chat)
     monkeypatch.setattr("src.core.llm.chat_stream", fake_chat_stream)
     monkeypatch.setattr("src.core.llm.chat_json", fake_chat_json)
 
-    graph = G.build_graph(FakeRetriever())
+    graph = g.build_graph(FakeRetriever())
     state = {"question": "那个分词的库咋用的来着?", "query": "那个分词的库咋用的来着?",
              "tenant_id": "default", "retry_count": 0, "documents": [], "search_decision": "",
              "generation": "", "verification": None, "conversation_history": [], "kb_ids": [],

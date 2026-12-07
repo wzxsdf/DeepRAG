@@ -4,8 +4,6 @@
 
 import pytest
 
-from fastapi import HTTPException
-
 
 class FakeFactStore:
     """记录调用的fact_store桩(upsert/get_all_detail/delete)."""
@@ -51,7 +49,7 @@ class FakeLongTermStore:
 @pytest.mark.asyncio
 async def test_memory_update_rejects_foreign_memory():
     """update非本人记忆 → error forbidden(IDOR修复)."""
-    from apps.api.monitor import update_memory, MemoryUpdateRequest
+    from apps.api.monitor import MemoryUpdateRequest, update_memory
 
     store = FakeLongTermStore({"m1": {"id": "m1", "user_id": "user_a"}})
     r = await update_memory(MemoryUpdateRequest(memory_id="m1", content="x"),
@@ -62,7 +60,7 @@ async def test_memory_update_rejects_foreign_memory():
 
 @pytest.mark.asyncio
 async def test_memory_update_allows_owner():
-    from apps.api.monitor import update_memory, MemoryUpdateRequest
+    from apps.api.monitor import MemoryUpdateRequest, update_memory
 
     store = FakeLongTermStore({"m1": {"id": "m1", "user_id": "user_a"}})
     r = await update_memory(MemoryUpdateRequest(memory_id="m1", content="x"),
@@ -74,7 +72,7 @@ async def test_memory_update_allows_owner():
 @pytest.mark.asyncio
 async def test_memory_update_requires_at_least_one_field():
     """content与importance都不传 → error(至少一个)."""
-    from apps.api.monitor import update_memory, MemoryUpdateRequest
+    from apps.api.monitor import MemoryUpdateRequest, update_memory
 
     store = FakeLongTermStore({"m1": {"id": "m1", "user_id": "user_a"}})
     r = await update_memory(MemoryUpdateRequest(memory_id="m1"),
@@ -105,6 +103,7 @@ async def test_memory_delete_owner_ok():
 async def test_memory_list_forces_current_user():
     """list强制当前用户(原user_id参数默认'default'且可传任意值)."""
     import inspect
+
     from apps.api.monitor import list_memory
 
     sig = inspect.signature(list_memory)
@@ -114,6 +113,7 @@ async def test_memory_list_forces_current_user():
 @pytest.mark.asyncio
 async def test_consolidate_forces_current_user():
     import inspect
+
     from apps.api.monitor import consolidate_memory
 
     sig = inspect.signature(consolidate_memory)
@@ -123,7 +123,7 @@ async def test_consolidate_forces_current_user():
 @pytest.mark.asyncio
 async def test_facts_scoped_to_current_user():
     """facts端点全部以当前user_id操作(非入参)."""
-    from apps.api.monitor import list_facts, upsert_fact, delete_fact, FactUpsertRequest
+    from apps.api.monitor import FactUpsertRequest, delete_fact, list_facts, upsert_fact
 
     store = FakeFactStore()
     lst = await list_facts(user={"user_id": "u1"}, fact_store=store)

@@ -5,8 +5,11 @@
 import asyncio
 
 import oss2
-from .protocol import ObjectStore, ObjectMeta, PresignedUpload
+
 from src.core.config import OSSCfg
+
+from .protocol import ObjectMeta, ObjectStore, PresignedUpload
+
 
 class OssStore(ObjectStore):
     def __init__(

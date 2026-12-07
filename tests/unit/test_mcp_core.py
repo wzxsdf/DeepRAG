@@ -8,11 +8,10 @@
 """
 
 import asyncio
-import time
 
 import pytest
 
-from src.mcp_server.core import McpAuthError, McpDeps, NO_VISIBLE_KB_SENTINEL, search_kb
+from src.mcp_server.core import NO_VISIBLE_KB_SENTINEL, McpAuthError, McpDeps, search_kb
 
 
 class FakeKBMySQL:
@@ -124,7 +123,6 @@ def test_resolve_kb_ids_private_of_other_user_raises_auth_error():
 @pytest.mark.asyncio
 async def test_search_kb_returns_ranked_results_and_scopes(monkeypatch):
     from src.retrieval.reranker import DEFAULT_RETRIEVAL_CANDIDATES
-    from src.storage.protocol import RetrievedDocument
 
     async def fake_rerank(query, docs, top_n=5):
         docs[0].score = 0.997

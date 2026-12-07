@@ -5,11 +5,19 @@ import os
 from typing import List
 
 from qdrant_client import QdrantClient
-from qdrant_client.models import (
-    Distance, VectorParams, PointStruct, SparseVectorParams, Modifier,
-    Document, Filter, FieldCondition, MatchValue, MatchAny,
-)
 from qdrant_client.hybrid.fusion import reciprocal_rank_fusion
+from qdrant_client.models import (
+    Distance,
+    Document,
+    FieldCondition,
+    Filter,
+    MatchAny,
+    MatchValue,
+    Modifier,
+    PointStruct,
+    SparseVectorParams,
+    VectorParams,
+)
 
 from src.core.config import QdrantCfg
 

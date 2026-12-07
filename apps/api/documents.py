@@ -1,17 +1,23 @@
 # ponytail: 文档上传/确认/列表/状态/删除. 删除=软删documents+物理清理Qdrant/OSS/子表(跨存储一致性). 经Repository
-from fastapi import APIRouter, HTTPException, BackgroundTasks, Depends
-from pydantic import BaseModel
-import uuid
 import os
+import uuid
 
-from src.storage.oss import OssStore
-from src.storage.mysql import MySQLStore
-from src.storage.qdrant_store import QdrantWriter
-from src.storage.repositories import (KBRepository, DocumentRepository,
-    DocumentVersionRepository, IndexingJobRepository, ChunkRepository)
-from src.security.auth import get_current_user
-from src.core.lifespan import get_mysql, get_oss, get_qdrant
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import BaseModel
+
 from apps.api.access import ensure_kb_readable
+from src.core.lifespan import get_mysql, get_oss, get_qdrant
+from src.security.auth import get_current_user
+from src.storage.mysql import MySQLStore
+from src.storage.oss import OssStore
+from src.storage.qdrant_store import QdrantWriter
+from src.storage.repositories import (
+    ChunkRepository,
+    DocumentRepository,
+    DocumentVersionRepository,
+    IndexingJobRepository,
+    KBRepository,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["documents"])
 

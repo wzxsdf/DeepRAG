@@ -8,17 +8,23 @@
 # 注: P1 含最小写入能力(供闭环验证); 自动写入(graph终止节点沉淀)属 P2。
 
 import asyncio
-import uuid
 import math
+import uuid
 from datetime import datetime
-from typing import Callable, Awaitable, Optional, Any
+from typing import Any, Awaitable, Callable, Optional
 
 from qdrant_client import QdrantClient
-from qdrant_client.models import VectorParams, Distance, PointStruct, Filter, FieldCondition, MatchValue
+from qdrant_client.models import (
+    Distance,
+    FieldCondition,
+    Filter,
+    MatchValue,
+    PointStruct,
+    VectorParams,
+)
 
 from src.core.config import QdrantCfg
 from src.core.logging import log
-
 
 # 记忆向量维度 = BGE-M3 输出维度
 EMBED_DIM = 1024

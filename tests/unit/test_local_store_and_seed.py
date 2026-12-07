@@ -9,10 +9,14 @@
 
 import pytest
 
-from src.storage.local_store import (LocalObjectStore, object_key_allowed,
-                                     sign_object_key, verify_object_key_signature)
-from src.storage.factory import build_object_store
 from src.core.config import Settings
+from src.storage.factory import build_object_store
+from src.storage.local_store import (
+    LocalObjectStore,
+    object_key_allowed,
+    sign_object_key,
+    verify_object_key_signature,
+)
 
 SECRET = "test-secret"
 
@@ -151,7 +155,7 @@ class FakeOss:
 
 @pytest.mark.asyncio
 async def test_seed_demo_ingests_golden_corpus(monkeypatch):
-    from apps.worker.seed_demo import seed_demo_if_empty, _demo_uuid
+    from apps.worker.seed_demo import _demo_uuid, seed_demo_if_empty
     from src.evaluation.golden import DOCUMENTS
 
     async def fake_embed(chunks):

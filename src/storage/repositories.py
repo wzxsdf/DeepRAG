@@ -4,16 +4,16 @@
 
 from datetime import datetime
 
-from src.storage.mysql import MySQLStore
 from src.domain.models import (
-    User,
-    KnowledgeBase,
     ConversationMessage,
-    KBWithCount,
-    DocumentListItem,
-    DocumentDetail,
     ConversationSummary,
+    DocumentDetail,
+    DocumentListItem,
+    KBWithCount,
+    KnowledgeBase,
+    User,
 )
+from src.storage.mysql import MySQLStore
 
 
 async def _ensure_index(mysql: MySQLStore, table: str, index_name: str, cols_sql: str):

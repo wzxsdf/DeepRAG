@@ -2,8 +2,8 @@
 # CRAG评测支持断点续跑(ckpt jsonl + max_questions分块): 宿主/环境会静默杀死~20min的后台长跑
 # (20261126实测两次, 日志冻结无Traceback), 分块+续跑使任何一次死亡只损失当前块
 
-import json
 import asyncio
+import json
 import math
 import os
 import time
@@ -22,6 +22,8 @@ from src.storage.protocol import RetrievedDocument
 from src.storage.qdrant_store import QdrantWriter
 
 load_project_env()
+
+QUESTION_TIMEOUT_S = 600  # 单问硬顶(20261127实测: 无timeout时端点黑洞可挂13min+, CPU栈=事件循环空等IOCP)
 
 
 def create_eval_writer() -> QdrantWriter:
@@ -258,7 +260,6 @@ async def eval_crag(writer: QdrantWriter, subset: int | None = None,
     retriever = HybridRetriever(qdrant=writer, resolve_active_versions=False)
     graph = build_graph(retriever)
     suspect_n = 0  # 可疑签名: recall@1=0 + 无grounded + 0重试(=检索分数坏/端点退化窗口)
-    QUESTION_TIMEOUT_S = 600  # 单问硬顶(20261127实测: 无timeout时端点黑洞可挂13min+, CPU栈=事件循环空等IOCP)
     timeout_n = 0
     for idx in pending:
         item = golden[idx]

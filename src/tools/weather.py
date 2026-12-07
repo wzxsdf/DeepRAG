@@ -1,10 +1,10 @@
 # 天气工具 - 优化版
 
-import httpx
 from typing import Optional
-from pydantic import BaseModel, Field
 
+import httpx
 from langchain_core.tools import tool
+from pydantic import BaseModel, Field
 
 
 # ponytail: 天气查询结果结构化输出

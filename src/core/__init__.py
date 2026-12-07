@@ -3,8 +3,8 @@
 # 根因: 旧的急切 `from src.core.llm import ...` 使 import src.core.logging(仅需structlog)
 # 也级联拉起整个LLM依赖, CI最小依赖闭包在测试收集阶段ModuleNotFoundError(20261125实测踩坑)。
 # 仓库内无 `from src.core import X` 消费方(均直接from子模块导入), 此处仅为API兼容保留。
-from typing import Any
 from importlib import import_module
+from typing import Any
 
 _EXPORTS = {
     "get_settings": ("src.core.config", "get_settings"),

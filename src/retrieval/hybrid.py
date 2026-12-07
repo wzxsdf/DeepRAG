@@ -3,12 +3,12 @@
 import asyncio
 from typing import List
 
-from src.storage.protocol import RetrievalFilter, RetrievedDocument
-from src.storage.qdrant_store import QdrantWriter
-from src.storage.mysql import MySQLStore
-from src.retrieval.embedder import embed_query
 from src.core.config import get_settings
 from src.core.env import load_project_env
+from src.retrieval.embedder import embed_query
+from src.storage.mysql import MySQLStore
+from src.storage.protocol import RetrievalFilter, RetrievedDocument
+from src.storage.qdrant_store import QdrantWriter
 
 load_project_env()
 

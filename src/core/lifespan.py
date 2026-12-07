@@ -5,17 +5,21 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import FastAPI, Request, Depends
+from fastapi import Depends, FastAPI, Request
 
+from src.agents.graph import build_graph
 from src.core.config import Settings, get_settings
+from src.core.llm import ModelGateway, get_gateway
+from src.retrieval.hybrid import HybridRetriever
+from src.storage.factory import build_object_store
 from src.storage.mysql import MySQLStore
 from src.storage.qdrant_store import QdrantWriter
-from src.storage.factory import build_object_store
-from src.retrieval.hybrid import HybridRetriever
-from src.agents.graph import build_graph
-from src.core.llm import ModelGateway, get_gateway
-from src.storage.repositories import (UserRepository, ConversationRepository, KBRepository,
-                                      DocumentRepository)
+from src.storage.repositories import (
+    ConversationRepository,
+    DocumentRepository,
+    KBRepository,
+    UserRepository,
+)
 
 
 @dataclass

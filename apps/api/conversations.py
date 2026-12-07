@@ -1,10 +1,10 @@
 # ponytail: 会话历史接口(按user隔离) — 经ConversationRepository; 建表收敛到lifespan ensure_schema
 from fastapi import APIRouter, Depends, HTTPException
 
+from src.core.lifespan import get_mysql
+from src.security.auth import get_current_user
 from src.storage.mysql import MySQLStore
 from src.storage.repositories import ConversationRepository
-from src.security.auth import get_current_user
-from src.core.lifespan import get_mysql
 
 router = APIRouter(prefix="/api/v1", tags=["conversations"])
 

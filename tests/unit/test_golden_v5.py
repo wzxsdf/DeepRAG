@@ -3,7 +3,6 @@
 import re
 
 from src.evaluation.golden import (
-    DISTRACTOR_IDS,
     DOCUMENTS,
     GOLDEN,
     GOLDEN_VERSION,
@@ -64,7 +63,7 @@ def test_multi_turn_integrity():
                 f"history轮次缺question/answer: {g['q']}"
         assert re.search(r"^那|它|那[个座道家]|这[个座道]|该|此", g["q"]), \
             f"follow-up无指代词(不是多轮模式): {g['q']}"
-        assert not (g["q"] in UNANSWERABLE)
+        assert g["q"] not in UNANSWERABLE
 
 
 def test_multi_turn_followups_not_duplicates_of_single_turn():

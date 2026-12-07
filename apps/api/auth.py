@@ -2,17 +2,23 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from src.core.config import get_settings
-from src.security.auth import (hash_password, verify_password, create_access_token, get_current_user,
-                               create_mcp_token, hash_mcp_token)
+from src.core.lifespan import get_mysql
+from src.security.auth import (
+    create_access_token,
+    create_mcp_token,
+    get_current_user,
+    hash_mcp_token,
+    hash_password,
+    verify_password,
+)
 from src.storage.mysql import MySQLStore
 from src.storage.repositories import UserRepository
-from src.core.lifespan import get_mysql
-from .ratelimit import (enforce_login_rate, record_login_failure, reset_login,
-                        enforce_register_rate)
+
+from .ratelimit import enforce_login_rate, enforce_register_rate, record_login_failure, reset_login
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 

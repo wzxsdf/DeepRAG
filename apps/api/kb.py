@@ -1,16 +1,19 @@
 # ponytail: 知识库CRUD + 生命周期(创建/列表/改名/删除). 删除=软删元数据+物理清理Qdrant/OSS/子表. 经Repository
-from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel
 import uuid
 
-from src.storage.mysql import MySQLStore
-from src.storage.qdrant_store import QdrantWriter
-from src.storage.oss import OssStore
-from src.storage.repositories import KBRepository
-from src.security.auth import get_current_user
-from src.core.lifespan import get_mysql, get_qdrant, get_oss
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
 from apps.api.access import ensure_kb_writable
-from apps.api.documents import purge_document  # ponytail: 复用documents的purge(DRY, 删KB=循环删其下文档)
+from apps.api.documents import (
+    purge_document,  # ponytail: 复用documents的purge(DRY, 删KB=循环删其下文档)
+)
+from src.core.lifespan import get_mysql, get_oss, get_qdrant
+from src.security.auth import get_current_user
+from src.storage.mysql import MySQLStore
+from src.storage.oss import OssStore
+from src.storage.qdrant_store import QdrantWriter
+from src.storage.repositories import KBRepository
 
 router = APIRouter(prefix="/api/v1", tags=["knowledge-bases"])
 

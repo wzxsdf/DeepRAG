@@ -5,10 +5,10 @@ import os
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from passlib.context import CryptContext
-from jose import jwt, JWTError
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
+from jose import JWTError, jwt
+from passlib.context import CryptContext
 
 _pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 _DEV_FALLBACK_SECRET = "deeprag-dev-secret-change-in-prod"  # 仅脚本/单测兜底; API启动时lifespan强制JWT_SECRET非空

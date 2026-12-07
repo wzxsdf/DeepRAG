@@ -5,28 +5,27 @@
 # UserFactStore / MemoryWriter / MemoryWriteQueue / MemoryConsolidator。
 
 # === P0: 短期记忆治理(已接入 query.py) ===
-from src.memory.short_term import (
-    ShortTermMemoryManager,
-    ManagedHistory,
-    MemoryConfig,
-    get_short_term_manager,
-    set_short_term_manager,
-)
+# === P3: 记忆整合(已接入 lifespan/API) ===
+from src.memory.consolidator import MemoryConsolidator
 
 # === P1: 长期记忆存储(已接入 lifespan/graph) ===
 from src.memory.long_term import (
+    EMBED_DIM,
     LongTermMemoryStore,
     default_embedder,
-    EMBED_DIM,
+)
+from src.memory.queue import MemoryWriteQueue
+from src.memory.short_term import (
+    ManagedHistory,
+    MemoryConfig,
+    ShortTermMemoryManager,
+    get_short_term_manager,
+    set_short_term_manager,
 )
 
 # === P2: 实体记忆 + 写闭环(已接入) ===
 from src.memory.user_facts import UserFactStore
 from src.memory.writer import MemoryWriter
-from src.memory.queue import MemoryWriteQueue
-
-# === P3: 记忆整合(已接入 lifespan/API) ===
-from src.memory.consolidator import MemoryConsolidator
 
 __all__ = [
     # P0 短期记忆治理

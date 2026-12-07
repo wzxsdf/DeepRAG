@@ -1,9 +1,9 @@
 # ponytail: 结构化日志(structlog) — 替代散落print; 开发期ConsoleRenderer彩色, 生产换JSONRenderer
 # 架构优化④(20261129): request_id经contextvars贯穿 — 并发请求的节点日志可串联(此前交织无法区分一次问答的全链路)
+import contextvars
 import logging
 import sys
 import uuid
-import contextvars
 
 import structlog
 

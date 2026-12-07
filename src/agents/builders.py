@@ -1,10 +1,9 @@
 # ponytail: Agent构建器 - 优化版，使用最新的LangChain 1.x API
 
-from src.tools import REACT_AGENT_TOOLS
 from src.agents.middleware import ToolAuditMiddleware
-from src.prompts import TOOL_AGENT_PROMPT
 from src.core.llm import get_gateway
-
+from src.prompts import TOOL_AGENT_PROMPT
+from src.tools import REACT_AGENT_TOOLS
 
 # 全局Agent缓存
 _react_agent = None

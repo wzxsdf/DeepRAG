@@ -14,7 +14,7 @@
 import pytest
 from fastapi import HTTPException
 
-from apps.api.query import _resolve_query_kb_ids, NO_VISIBLE_KB_SENTINEL
+from apps.api.query import NO_VISIBLE_KB_SENTINEL, _resolve_query_kb_ids
 from src.core.config import QdrantCfg, Settings
 from src.storage.repositories import KBRepository
 
@@ -108,9 +108,9 @@ async def test_graph_state_empty_kb_ids_keeps_unfiltered_semantics(monkeypatch):
     """golden消融评测在状态里传kb_ids=[]依赖'不限库'语义 — 该契约必须保持(eval隔离集合靠它).
 
     API层修复只把'空'解析成显式列表, 不改graph/检索层的[]→None语义。"""
-    import src.agents.graph as G
-    import src.agents.react_agent as RA
-    import src.retrieval.reranker as RR
+    import src.agents.graph as g
+    import src.agents.react_agent as ra
+    import src.retrieval.reranker as rr
     from src.storage.protocol import RetrievalFilter, RetrievedDocument
 
     captured: list[RetrievalFilter] = []
@@ -132,9 +132,9 @@ async def test_graph_state_empty_kb_ids_keeps_unfiltered_semantics(monkeypatch):
         # 否则CI最小依赖闭包(无langchain-openai)在ChatOpenAI初始化即崩(20261204 CI实踩)
         return {"generation": "常识回答", "source": "fallback_unverified"}
 
-    monkeypatch.setattr(RR, "rerank", fake_rerank)
-    monkeypatch.setattr(RA, "run_react_agent", fake_react)
-    graph = G.build_graph(FakeRetriever())
+    monkeypatch.setattr(rr, "rerank", fake_rerank)
+    monkeypatch.setattr(ra, "run_react_agent", fake_react)
+    graph = g.build_graph(FakeRetriever())
 
     base = {"question": "q", "query": "q", "tenant_id": "default", "retry_count": 0,
             "documents": [], "search_decision": "", "generation": "", "verification": None,
@@ -155,7 +155,7 @@ async def test_graph_state_empty_kb_ids_keeps_unfiltered_semantics(monkeypatch):
 @pytest.mark.asyncio
 async def test_ingest_document_passes_tenant_through(monkeypatch):
     """ingest_document收到的tenant_id必须传到index_chunks_to_qdrant(原payload写死'default')."""
-    import apps.worker.ingestion as W
+    import apps.worker.ingestion as w
 
     seen: dict = {}
 
@@ -189,12 +189,12 @@ async def test_ingest_document_passes_tenant_through(monkeypatch):
 
     monkeypatch.setattr("apps.worker.ingestion_core.parse_document_from_oss", fake_parse)
     monkeypatch.setattr("apps.worker.ingestion_core.index_chunks_to_qdrant", fake_index)
-    monkeypatch.setattr(W, "_update_status", fake_update)
+    monkeypatch.setattr(w, "_update_status", fake_update)
     monkeypatch.setattr("src.storage.repositories.DocumentRepository", FakeDocRepo)
     monkeypatch.setattr("src.storage.mysql.MySQLStore", FakeMySQL)
     monkeypatch.setattr("src.cache.get_hybrid_cache", fake_hybrid_cache)
 
-    await W.ingest_document("v1", "raw/x.pdf", kb_id="kb1", document_id="d1", tenant_id="tenant_x")
+    await w.ingest_document("v1", "raw/x.pdf", kb_id="kb1", document_id="d1", tenant_id="tenant_x")
     assert seen["tenant_id"] == "tenant_x", "tenant_id必须贯通到index_chunks_to_qdrant"
     assert seen["kb_id"] == "kb1"
 
@@ -242,40 +242,40 @@ def test_login_success_resets_counter(fake_clock):
 
 
 def test_enforce_login_rate_429(fake_clock, monkeypatch):
-    import apps.api.ratelimit as RL
+    import apps.api.ratelimit as rl
     from apps.api.ratelimit import SlidingWindowLimiter
 
     lim = SlidingWindowLimiter(max_events=1, window_seconds=60)
-    monkeypatch.setattr(RL, "get_login_limiter", lambda: lim)
+    monkeypatch.setattr(rl, "get_login_limiter", lambda: lim)
 
     class Req:
-        class client:
+        class client:  # noqa: N801 — 模拟 starlette Request.client 的属性名, 必须小写
             host = "1.2.3.4"
 
     req = Req()
-    RL.enforce_login_rate(req, "A@B.c")  # 第一次放行并记key
+    rl.enforce_login_rate(req, "A@B.c")  # 第一次放行并记key
     lim.record("a@b.c|1.2.3.4")  # 模拟一次已记录失败
     with pytest.raises(HTTPException) as ei:
-        RL.enforce_login_rate(req, "a@b.c")
+        rl.enforce_login_rate(req, "a@b.c")
     assert ei.value.status_code == 429
 
 
 def test_enforce_register_rate_counts_each_request(fake_clock, monkeypatch):
-    import apps.api.ratelimit as RL
+    import apps.api.ratelimit as rl
     from apps.api.ratelimit import SlidingWindowLimiter
 
     lim = SlidingWindowLimiter(max_events=2, window_seconds=3600)
-    monkeypatch.setattr(RL, "get_register_limiter", lambda: lim)
+    monkeypatch.setattr(rl, "get_register_limiter", lambda: lim)
 
     class Req:
-        class client:
+        class client:  # noqa: N801 — 模拟 starlette Request.client 的属性名, 必须小写
             host = "1.2.3.4"
 
     req = Req()
-    RL.enforce_register_rate(req)
-    RL.enforce_register_rate(req)
+    rl.enforce_register_rate(req)
+    rl.enforce_register_rate(req)
     with pytest.raises(HTTPException) as ei:
-        RL.enforce_register_rate(req)
+        rl.enforce_register_rate(req)
     assert ei.value.status_code == 429
 
 

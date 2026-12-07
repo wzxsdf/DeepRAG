@@ -31,13 +31,14 @@ async def _deps():
     global _deps_cache
     if _deps_cache is None:
         import os
+
         from src.mcp_server.core import McpDeps, resolve_token_user_async
         user_id, tenant_id = await resolve_token_user_async(os.getenv("DEEPRAG_MCP_TOKEN", ""))
         from src.core.config import get_settings
+        from src.retrieval.hybrid import HybridRetriever
         from src.storage.factory import build_object_store
         from src.storage.mysql import MySQLStore
         from src.storage.qdrant_store import QdrantWriter
-        from src.retrieval.hybrid import HybridRetriever
         s = get_settings()
         mysql = MySQLStore(cfg=s.mysql_cfg)
         await mysql.connect()
@@ -111,15 +112,16 @@ def main():
     # (工具执行时拉起HybridRetriever→qdrant_client→numpy), 在Windows上ExtensionFileLoader
     # 会无限期挂死(py-spy实锤: 多次dump全部停在multiarray.pyd的create_module); 而stdio循环
     # 启动前同步导入与普通进程无异(~2-3s)。代价仅server启动稍慢, 换取首次工具调用不再挂死。
-    from src.retrieval.hybrid import HybridRetriever  # noqa: F401 (预热: 拉起qdrant_client/numpy链)
-    from src.storage.factory import build_object_store  # noqa: F401 (预热: oss后端链)
     # 传输层先行载入, 缩小主线程与后台预热线程并发import的窗口。
     # 必须用 from-import 起别名(20261206 e2e实踩): 写成 `import mcp.server.stdio` 会在函数作用域把名字mcp
     # 重新绑到SDK包上, 遮蔽模块级的FastMCP实例 → mcp.run() 变成调用包对象(AttributeError: no attribute 'run')
     from mcp.server import stdio as _stdio  # noqa: F401
+
     # kb_ask的重依赖链(CRAG图+LLM客户端)放后台线程预热: 放循环里首次调用要空转~66s(日志实锤),
     # 全塞启动阶段又会拖慢initialize; 详见warm.py
     from src.mcp_server.warm import start_background_warm
+    from src.retrieval.hybrid import HybridRetriever  # noqa: F401 (预热: 拉起qdrant_client/numpy链)
+    from src.storage.factory import build_object_store  # noqa: F401 (预热: oss后端链)
     start_background_warm()
     mcp.run()
 

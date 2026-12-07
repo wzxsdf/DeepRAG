@@ -2,6 +2,8 @@
 
 from langgraph.config import get_stream_writer
 
+MAX_PLAN_STEPS = 4  # ponytail: 多源组合通常2-4步
+
 
 async def run_plan_agent(retriever, question: str, tenant_id: str = "default",
                          kb_ids: list[str] | None = None, history: list | None = None,
@@ -11,13 +13,11 @@ async def run_plan_agent(retriever, question: str, tenant_id: str = "default",
     memory_context: P1/P2 长期+实体记忆, 注入综合阶段(规划阶段不注入, 记忆主要影响答案而非步骤分解)。
     ponytail: 规划失败→退化单步kb; 综合失败→提示. 规划用chat_json(非function-calling), 一次性产出可控可观测.
     """
-    from src.tools import get_weather, calculate, web_search
-    from src.storage.protocol import RetrievalFilter
-    from src.retrieval.reranker import DEFAULT_RETRIEVAL_CANDIDATES, rerank
-    from src.prompts import PLAN_PROMPT
     from src.agents.llm import chat
-
-    MAX_PLAN_STEPS = 4  # ponytail: 多源组合通常2-4步
+    from src.prompts import PLAN_PROMPT
+    from src.retrieval.reranker import DEFAULT_RETRIEVAL_CANDIDATES, rerank
+    from src.storage.protocol import RetrievalFilter
+    from src.tools import calculate, get_weather, web_search
 
     async def _exec_plan_step(step: dict) -> tuple:
         """执行单步: 返回(type, arg, result). kb走retrieve+rerank, 其余走对应工具."""

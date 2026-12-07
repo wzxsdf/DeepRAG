@@ -14,7 +14,9 @@ class LLMClient:
     """
 
     async def chat(self, messages: list[dict], temperature: float = 0.0) -> str:
-        from src.core.llm import chat as _chat  # 调用时解析: 测试monkeypatch src.core.llm.chat 可拦截
+        from src.core.llm import (
+            chat as _chat,  # 调用时解析: 测试monkeypatch src.core.llm.chat 可拦截
+        )
 
         return await _chat(messages, temperature)
 
