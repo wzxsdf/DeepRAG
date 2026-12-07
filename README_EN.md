@@ -112,7 +112,7 @@ Three steps: **① generate an access token** (the "MCP 接入" panel at the bot
 **Host dev mode** — dependencies via `docker compose up -d`, API on your machine:
 
 ```bash
-uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v0.3.1"   # no clone needed
+uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v0.4.0"   # no clone needed
 # or inside the repo: pip install -e ".[mcp]"
 ```
 
@@ -151,7 +151,7 @@ One entry point once the package is installed (no extra dependencies; `deeprag -
 
 The self-built golden set measures "before vs. after" but cannot be compared with anyone else's numbers. `deeprag bench longbench` wires 12 document-QA / summarization datasets of [LongBench (v1)](https://github.com/THUDM/LongBench) into the same production pipeline:
 
-- **Protocol**: each question's document is ingested the production way (paragraph blocks → parent/child chunking → hybrid retrieval + rerank); the question uses the official prompt with the inline-context part removed; answers are scored with the **official metrics** (F1 / ROUGE-L, max over reference answers); predictions lose their `[n]` citation markers and are truncated to the official `max_gen`
+- **Protocol**: each question's document is ingested the production way (paragraph blocks → parent/child chunking → hybrid retrieval + rerank; **final context = top-5 chunks after reranking**); the question uses the official prompt with the inline-context part removed; answers are scored with the **official metrics** (F1 / ROUGE-L, max over reference answers); predictions lose their `[n]` citation markers and are truncated to the official `max_gen`
 - **What it compares to**: the *retrieval* setting of the LongBench paper (retriever + generator), not the long-context full-text setting
 - **Isolation**: loopback Qdrant only by default (remote needs an explicit `--allow-remote-qdrant`), web search disabled (answers must come from the document); re-running with the same workspace resumes; questions that hit a transient endpoint error (5xx) or the per-question timeout are retried automatically at the end (`--retry-rounds`, default 2)
 - **Report**: per dataset and per document-length bucket (0-4k / 4-8k / 8k+), with token usage, a cost estimate (`--price-in/--price-out`) and an "answer string present in the retrieved evidence" diagnostic
@@ -166,6 +166,8 @@ deeprag bench longbench --data <path>/data --per-dataset 15 \
     --qdrant-host 127.0.0.1 --qdrant-port 16333 --price-in 2 --price-out 8  # small pilot run
 deeprag bench score --workspace data/bench/longbench/<dir>                 # re-score / re-render the report only, no model calls
 ```
+
+> **Two observations from the 180-question pilot** (`smoke_180b`, 2026-12-07), to settle before the full run: (1) the 4 summarization datasets (gov_report / qmsum / multi_news / vcsum) are 34% of the questions but ~52% of the LLM cost, and "read-everything-then-summarize" tasks structurally mismatch the "top-5 chunks after rerank" evidence supply (kb_grounded only 11/60) — either raise their context budget / go map-reduce, or label them a known weakness; (2) for QA datasets the bottleneck sits earlier, at recall: narrativeqa / qasper / musique show "answer in top-5 evidence" of only 13% / 29% / 27% — same thread as the reranker-side Roadmap item.
 
 ## Screenshots
 

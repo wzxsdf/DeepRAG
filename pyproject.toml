@@ -1,7 +1,7 @@
 [project]
 name = "deeprag"
-version = "0.3.1"
-description = "Agentic RAG (Corrective RAG) Q&A system on LangGraph: hybrid retrieval (BGE-M3+BM25/RRF) + Cross-Encoder rerank + multi-tenant JWT + resumable eval harness / 基于 LangGraph 的 CRAG 智能问答系统"
+version = "0.4.0"
+description = "Agentic RAG (Corrective RAG) Q&A system on LangGraph: hybrid retrieval (BGE-M3+BM25/RRF) + Cross-Encoder rerank + JWT auth + user-level KB isolation + resumable eval harness / 基于 LangGraph 的 CRAG 智能问答系统"
 keywords = ["rag", "agentic-rag", "crag", "corrective-rag", "retrieval-augmented-generation",
   "langgraph", "qdrant", "bge-m3", "hybrid-search", "rerank", "llm", "knowledge-base", "fastapi"]
 classifiers = [

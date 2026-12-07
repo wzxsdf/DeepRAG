@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
+`deeprag` 命令行统一入口 + LongBench 公开长文档基准跑批器 + lint 口径对齐。
+
 ### Added
 
 - **`deeprag` 命令行**：`init-db` / `seed` / `eval run|aggregate|calibrate-rerank` / `bench longbench|score` / `mcp-check`。零新增依赖（argparse），子命令惰性加载（`deeprag --help` 不碰 langgraph 等重依赖），镜像内同样可用。`scripts/` 下的旧入口全部保留并转调对应子命令，参数不变
@@ -14,9 +18,17 @@
 - **建表脚本的 SQL 切分**：原 `scripts/init_mysql.py` 按裸分号切分，schema 注释里的分号会把紧随其后的 `CREATE TABLE conversation_messages` 切成语法错误——此前没暴露，是因为 API 启动时的运行时 DDL 会兜底建表。现在跳过注释、保留引号内的分号，并先探测再建表/索引（重复执行不再依赖解析报错文本）
 - golden 评测分块续跑未完成时，命令返回非零退出码，便于脚本循环续跑（旧脚本恒为 0）
 
+### Changed
+
+- **lint 口径对齐 pyproject**：CI 原来只跑 `ruff --select E9,F` 兜底，pyproject 里配置的项目规则（E/F/I/N/W）从未执行——按项目规则跑 src+apps+tests 共 110 处未过。本次全部清偿：77 处 import 排序由 `ruff --fix` 自动收编；测试文件的短别名统一改小写（`RR`/`G`/`RA`/`RL`/`W` → `rr`/`g`/`ra`/`rl`/`w`）；3 处函数内常量上提到模块级（`MAX_PLAN_STEPS` / `QUESTION_TIMEOUT_S` / `WRITE_DEDUP_THRESHOLD`，`BS` 就地改名 `batch_size`）；1 处裸 `except` 收紧为 `except Exception`；`Request.client` 模拟桩保留小写属性名（加 noqa 注明原因）。CI 与 CONTRIBUTING 的提交前检查同步改为 `ruff check src apps tests`
+- `pyproject` 的包描述"multi-tenant JWT"改为"JWT auth + user-level KB isolation"，与 README 的诚实口径一致（注册用户均在 default 租户，隔离靠 KB `owner_id`）
+- 短期记忆治理（默认开启的线上路径，`src/memory/short_term.py`）补 8 例离线单测——`tests/unit` 此前对 `src/memory/` 零引用，覆盖它的只有依赖真实服务的 scripts 集成脚本；用例搬运自该文件尾部 `__main__` 自检并补单例注入 / 摘要截断 / None 历史等分支
+- 19 篇 2026-08 写就的历史文档（DESIGN / ARCHITECTURE / W1-W3 验收 / 规划稿 / guide 系列）顶部加存档说明横幅，注明其中 Celery / Docling / litellm 等描述与"记忆/MCP 为空"的判断已过时，现状以 README/CHANGELOG 为准
+- README（中/英）LongBench 节补两处口径注记：协议明确"最终上下文 = 精排后 top-5 片段"；状态注记下新增 180 题抽样试跑的两点观察（摘要类 4 数据集占 34% 题量 / ~52% 费用且与 top-5 证据供给结构性不匹配；问答类瓶颈在召回侧，narrativeqa / qasper / musique 证据含答案 13% / 29% / 27%）
+
 ### 验证口径（诚实声明）
 
-- 单测 195 passed；ruff（CI 口径 + 项目全规则对新增文件）全过
+- 单测 203 passed；ruff 按项目全规则（E/F/I/N/W）在 src+apps+tests 上全过（CI 口径自此对齐 pyproject）
 - LongBench **180 题抽样试跑**（12 数据集 × 15，Windows + SiliconFlow `DeepSeek-V4.1-Flash`）：宏平均 29.65、0 出错（主轮 6 题超时被自动重试全部救回）、LLM 费用 ¥5.61，外推全量 2,350 题约 ¥74（02:00–08:00 半价时段约 ¥37）；**抽样数字只用于估成本与排查流程，不作为对外数字**，全量结果待产出后再更新 README 的基准注记
 - 试跑抓到并修掉三个问题：① **用量计量虚高数十倍**——DeepSeek 风格流式端点逐 chunk 回报*累计* usage，LangChain 逐块求和（实测单题 5.1M 输入）；改为在 chat model 类上取末块/响应的 usage，并用回调计数对账；② **"禁用联网搜索"只摘环境变量不够**——`get_settings()` 会把 `.env` 的 key 补回来而 `web_search` 调用时才读它（首轮抽样仍发生 37 次联网搜索 → 该轮作废）；现在从工具表摘除并把函数换桩，收尾日志哨兵复核；③ `deeprag init-db` 在**真实 MySQL 8.0** 上验证三种情况（全新建库 / 幂等重跑 / 存量库补列补索引）
 - 用量计量探头挂在 langchain-openai 的 `_astream` / `_create_chat_result` 私有入口上，上游重构会失效——失效时报告标注"用量偏低"，不会静默虚高
@@ -77,6 +89,7 @@ MCP 接入可用性补完。v0.3.0 发布的 MCP server 在开发机上可用，
 - 首个版本：CRAG 参考实现 + 可复现评测台
 - 安全加固：检索范围服务端收敛、JWT fail-fast、登录 / 注册限流
 
+[0.4.0]: https://github.com/wzxsdf/DeepRAG/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/wzxsdf/DeepRAG/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/wzxsdf/DeepRAG/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/wzxsdf/DeepRAG/compare/v0.1.0...v0.2.0

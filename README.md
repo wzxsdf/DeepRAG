@@ -193,7 +193,7 @@ curl -X POST http://localhost:8000/api/v1/query \
 **宿主机开发模式**——`docker compose up -d` 起依赖、API 跑在本机：
 
 ```bash
-uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v0.3.1"   # 免 clone
+uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v0.4.0"   # 免 clone
 # 或在仓库目录: pip install -e ".[mcp]"
 ```
 
@@ -256,7 +256,7 @@ deeprag eval aggregate             # 聚合基线 mean±std (旧入口: python s
 
 自建 golden 集能衡量"改动前后"，但没法和别人比。`deeprag bench longbench` 把 [LongBench (v1)](https://github.com/THUDM/LongBench) 的 12 个文档问答/摘要数据集接进了同一条生产链路：
 
-- **口径**：每题的文档按生产方式入库（段落块 → 父子分块 → 混合检索 + 精排），问题用官方提示词（去掉内联全文那一段），答案按**官方指标**打分（F1 / ROUGE-L，多参考答案取 max）；预测先去掉 `[n]` 引用标记，再按官方 `max_gen` 截断
+- **口径**：每题的文档按生产方式入库（段落块 → 父子分块 → 混合检索 + 精排，**最终上下文 = 精排后 top-5 片段**），问题用官方提示词（去掉内联全文那一段），答案按**官方指标**打分（F1 / ROUGE-L，多参考答案取 max）；预测先去掉 `[n]` 引用标记，再按官方 `max_gen` 截断
 - **和谁比**：对应 LongBench 论文里的 *retrieval* 设置（检索器 + 生成模型），不是长上下文读全文的设置
 - **隔离**：默认只连本机 Qdrant（拒绝远程库，需显式 `--allow-remote-qdrant`）、禁用联网搜索（答案必须来自文档）；同一工作目录重跑即续跑；端点偶发 5xx / 超时的题在收尾时自动重试（`--retry-rounds`，默认 2 轮）
 - **报告**：按数据集、按文档长度分桶（0-4k / 4-8k / 8k+），附 token 用量、费用估算（`--price-in/--price-out`）和"精排证据里有没有参考答案"的诊断列
@@ -273,6 +273,8 @@ deeprag bench score --workspace data/bench/longbench/<目录>                 # 
 ```
 
 > 状态：全量 2,350 题的结果尚未产出；产出后会把上面的"非公开基准"注记换成可对比的数字。
+>
+> **抽样试跑（180 题，`smoke_180b`，20261207）的两个观察**，全量跑之前需要先想清楚：① 4 个摘要类数据集（gov_report / qmsum / multi_news / vcsum）占 34% 题量却消耗约 52% 的 LLM 费用，且"通读概括"类任务与"精排 top-5 片段"的证据供给结构性不匹配（kb_grounded 仅 11/60）——要么提高摘要类上下文预算 / 走 map-reduce，要么如实标注为已知弱项；② 问答类的瓶颈更靠召回侧：narrativeqa / qasper / musique 的"证据含答案"仅 13% / 29% / 27%（精排没拦到证据，改写救不回来），与 Roadmap 的精排侧优化是同一条线。
 
 <details>
 <summary><b>全部验证脚本</b></summary>
