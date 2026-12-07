@@ -5,7 +5,7 @@ import re
 from typing import Any, Optional
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from pydantic import create_model
+from pydantic import ConfigDict, create_model
 
 from src.core.llm.gateway import get_gateway
 
@@ -75,6 +75,20 @@ async def chat(messages: list[dict], temperature: float = 0.0) -> str:
     return r.content
 
 
+# chat_json执行方案探测缓存(purpose→首次调用成功的方案, 20261208): 旧实现每次调用按
+# structured→json_object→plain串行探测, 每层失败都是一次新的API调用(叠加model级max_retries=2,
+# 端点不支持时最坏3×3=9次端点往返); grader/verifier/plan每问都走chat_json, 逐次重复探测纯属浪费。
+# 首次调用成功后固定走该方案; 端点行为变化时失败会回落其余方案并重缓存。
+# 注: 缓存以"API调用成功"为准 — 解析产出error dict不换方案(那是模型输出质量问题, 换路重发同一
+# prompt救不了, 旧实现本就如此)。_reset_json_scheme_cache供测试复位。
+_json_scheme_cache: dict[str, str] = {}
+
+
+def _reset_json_scheme_cache() -> None:
+    """复位chat_json方案探测缓存(测试用)。"""
+    _json_scheme_cache.clear()
+
+
 async def chat_json(
     messages: list[dict],
     temperature: float = 0.0,
@@ -94,50 +108,50 @@ async def chat_json(
         purpose: gateway purpose路由(默认fast; judge用于独立评审异模型)
 
     Returns:
-        dict: 解析后的JSON对象
-
-    Examples:
-        >>> result = await chat_json([{"role": "user", "content": "返回JSON"}])
-        >>> print(result)  # {"key": "value"}
-
-        >>> schema = {"type": "object", "properties": {"name": {"type": "string"}}}
-        >>> result = await chat_json([{"role": "user", "content": "你的名字"}], schema=schema)
+        dict: 解析后的JSON对象(解析失败时含"error"键, 调用方按契约自行嗅探)
     """
     gw = get_gateway()
+    # 方案顺序: 有schema才可选structured; 缓存命中则该方案优先, 本次失败仍回落其余
+    available = (["structured"] if schema else []) + ["json_object", "plain"]
+    cached = _json_scheme_cache.get(purpose)
+    if cached in available:
+        available = [cached] + [s for s in available if s != cached]
 
-    # 方案1: 尝试使用with_structured_output (最佳方案)
-    if schema:
+    last_err: Exception | None = None
+    for scheme in available:
         try:
-            # 动态创建Pydantic模型
-            model_class = _create_pydantic_model(schema)
-            structured_model = gw.chat_model(purpose).with_structured_output(model_class)
-            result = await structured_model.ainvoke(_to_lc(messages))
-            return result.model_dump() if hasattr(result, 'model_dump') else result
-        except Exception:
-            pass  # 回退到方案2
+            if scheme == "structured":
+                # 动态创建Pydantic模型, 结构化输出(端点不支持时异常→回落)
+                model_class = _create_pydantic_model(schema)
+                structured_model = gw.chat_model(purpose).with_structured_output(model_class)
+                result = await structured_model.ainvoke(_to_lc(messages))
+                _json_scheme_cache[purpose] = scheme
+                return result.model_dump() if hasattr(result, 'model_dump') else result
+            if scheme == "json_object":
+                mj = gw.chat_model(purpose).bind(response_format={"type": "json_object"})
+                content = (await mj.ainvoke(_to_lc(messages))).content
+                _json_scheme_cache[purpose] = scheme
+                return _parse_json(content)
+            # plain: 普通调用 + 正则解析(兜底方案)
+            content = (await gw.chat_model(purpose).ainvoke(_to_lc(messages))).content
+            _json_scheme_cache[purpose] = scheme
+            return _parse_json(content)
+        except Exception as e:
+            last_err = e  # 该方案调用层失败 → 回落下一方案
 
-    # 方案2: 尝试使用bind(response_format) (兼容方案)
-    try:
-        mj = gw.chat_model(purpose).bind(response_format={"type": "json_object"})
-        content = (await mj.ainvoke(_to_lc(messages))).content
-        return _parse_json(content)
-    except Exception:
-        pass  # 回退到方案3
-
-    # 方案3: 普通调用 + 正则解析 (兜底方案)
-    try:
-        content = (await gw.chat_model(purpose).ainvoke(_to_lc(messages))).content
-        return _parse_json(content)
-    except Exception as e:
-        # 所有方案失败，返回错误结构
-        return {
-            "error": f"JSON解析失败: {type(e).__name__}",
-            "raw_content": content[:200] if 'content' in locals() else ""
-        }
+    return {
+        "error": f"JSON解析失败: {type(last_err).__name__}" if last_err else "JSON解析失败: 无可用方案",
+        "raw_content": ""
+    }
 
 
 def _create_pydantic_model(schema: dict) -> type:
     """根据JSON Schema动态创建Pydantic模型。
+
+    20261208修复: 旧实现传 __config__=type('Config', (), {'extra': 'allow'})(pydantic v1写法),
+    pydantic 2下create_model直接TypeError('type' object is not iterable)被chat_json的
+    except吞掉→"结构化输出最佳方案"从未生效, 所有带schema的调用都静默走json_object兜底。
+    pydantic 2正确写法是__config__=ConfigDict(extra="allow")。
 
     Args:
         schema: JSON Schema定义
@@ -149,8 +163,8 @@ def _create_pydantic_model(schema: dict) -> type:
         # 简单类型，创建通用模型
         return create_model(
             "DynamicModel",
-            __config__=type('Config', (), {'extra': 'allow'}),
-            value=(Any, ...)
+            __config__=ConfigDict(extra="allow"),
+            value=(Any, ...),
         )
 
     fields = {}
@@ -164,7 +178,7 @@ def _create_pydantic_model(schema: dict) -> type:
 
     return create_model(
         "DynamicModel",
-        __config__=type('Config', (), {'extra': 'allow'}),
+        __config__=ConfigDict(extra="allow"),
         **fields
     )
 
