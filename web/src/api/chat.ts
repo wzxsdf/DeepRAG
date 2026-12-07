@@ -1,3 +1,4 @@
+import { t } from "@/lib/i18n"
 import { client } from "./client"
 
 export interface Conversation {
@@ -100,7 +101,7 @@ export async function streamQuery(
   }
   if (!done) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError") // 用户主动停止, 非异常
-    throw new Error("无 done 事件")
+    throw new Error(t('api.noDoneEvent'))
   }
   return done
 }

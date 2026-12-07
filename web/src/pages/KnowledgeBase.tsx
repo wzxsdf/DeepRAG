@@ -1,3 +1,4 @@
+import { t, useLang } from "@/lib/i18n"
 // 知识库页 - KB CRUD + 批量上传(逐文件进度条) + 文档列表/预览/删除
 // 弹窗统一Radix Dialog(Esc关闭/焦点管理); hover按钮移动端常显; default库禁删守卫
 
@@ -29,10 +30,10 @@ function StatusBadge({ status }: { status: string }) {
 const timeAgo = (s: string) => {
   const diff = Date.now() - new Date(s).getTime()
   const m = Math.floor(diff / 60000), h = Math.floor(diff / 3600000), d = Math.floor(diff / 86400000)
-  if (d > 0) return `${d} 天前`
-  if (h > 0) return `${h} 小时前`
-  if (m > 0) return `${m} 分钟前`
-  return "刚刚"
+  if (d > 0) return t('sidebar.daysAgo', { n: d })
+  if (h > 0) return t('sidebar.hoursAgo', { n: h })
+  if (m > 0) return t('sidebar.minutesAgo', { n: m })
+  return t('time.justNow')
 }
 
 // ponytail: 文档图标按状态着色(成功绿/失败红/进行中橙), 一眼区分入库状态
@@ -71,14 +72,15 @@ function putWithProgress(url: string, body: ArrayBuffer, headers: Record<string,
     }
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) resolve()
-      else reject(new Error(`OSS上传失败(HTTP ${xhr.status})`))
+      else reject(new Error(t('kb.uploadFailed', { status: xhr.status })))
     }
-    xhr.onerror = () => reject(new Error("网络错误(OSS可能需配CORS)"))
+    xhr.onerror = () => reject(new Error(t('kb.networkError')))
     xhr.send(body)
   })
 }
 
 export default function KnowledgeBase() {
+  useLang();
   const qc = useQueryClient()
   const [selectedKb, setSelectedKb] = useState<string | null>(null)
   const [uploads, setUploads] = useState<UploadTask[]>([])
@@ -115,9 +117,9 @@ export default function KnowledgeBase() {
       await kbApi.create(newKbName.trim())
       setNewKbName("")
       qc.invalidateQueries({ queryKey: ["kbs"] })
-      toast.success("知识库已创建")
+      toast.success(t('kb.created'))
     } catch {
-      toast.error("创建失败")
+      toast.error(t('kb.createFailed'))
     }
     setCreating(false)
   }
@@ -133,12 +135,12 @@ export default function KnowledgeBase() {
   // 批量上传: 逐文件顺序处理(presign→XHR PUT带进度→sha256→confirm)
   const handleFiles = async (files: FileList | File[]) => {
     if (!selectedKb) {
-      toast.error("请先选择知识库")
+      toast.error(t('kb.selectFirst'))
       return
     }
     const list = Array.from(files).filter((f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf")
     if (list.length === 0) {
-      toast.error("仅支持 PDF 文件")
+      toast.error(t('kb.pdfOnly'))
       return
     }
     const tasks: UploadTask[] = list.map((f, i) => ({
@@ -193,7 +195,7 @@ export default function KnowledgeBase() {
       const { url } = await docApi.preview(id)
       setPreviewUrl(url)
     } catch {
-      toast.error("预览加载失败")
+      toast.error(t('kb.previewFailed'))
     }
   }
 
@@ -203,9 +205,9 @@ export default function KnowledgeBase() {
       await kbApi.rename(renamingKb.id, renameInput.trim())
       qc.invalidateQueries({ queryKey: ["kbs"] })
       setRenamingKb(null)
-      toast.success("已重命名")
+      toast.success(t('kb.renamed'))
     } catch {
-      toast.error("重命名失败")
+      toast.error(t('kb.renameFailed'))
     }
   }
 
@@ -217,9 +219,9 @@ export default function KnowledgeBase() {
       qc.invalidateQueries({ queryKey: ["kbs"] })
       qc.invalidateQueries({ queryKey: ["docs"] })
       setDeletingKb(null)
-      toast.success("知识库已删除")
+      toast.success(t('kb.deleted'))
     } catch {
-      toast.error("删除失败")
+      toast.error(t('common.deleteFailed'))
     }
   }
 
@@ -231,9 +233,9 @@ export default function KnowledgeBase() {
       qc.invalidateQueries({ queryKey: ["docs", selectedKb] })
       qc.invalidateQueries({ queryKey: ["kbs"] })
       setDeletingDoc(null)
-      toast.success("文档已删除")
+      toast.success(t('kb.docDeleted'))
     } catch {
-      toast.error("删除失败")
+      toast.error(t('common.deleteFailed'))
     }
   }
 
@@ -247,15 +249,15 @@ export default function KnowledgeBase() {
           onClick={() => setSelectedKb(null)}
           className={cn("flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-4", !selectedKb && "invisible")}
         >
-          <ChevronLeft className="h-4 w-4" /> 返回知识库列表
+          <ChevronLeft className="h-4 w-4" /> {t('kb.backToList')}
         </button>
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="mb-6">
           <h1 className="text-2xl font-bold flex items-center gap-2">
             <BookOpen className="h-6 w-6 text-indigo-500" />
-            {currentKb?.name || "知识库"}
+            {currentKb?.name || t('common.kb')}
           </h1>
           <p className="text-muted-foreground text-sm mt-1">
-            {selectedKb ? "上传文档到此知识库,自动解析入库" : "按主题组织文档,对话时可选择检索范围"}
+            {selectedKb ? t('kb.uploadHint') : t('kb.uploadHint2')}
           </p>
         </motion.div>
 
@@ -267,11 +269,11 @@ export default function KnowledgeBase() {
                 <Input
                   value={newKbName}
                   onChange={(e) => setNewKbName(e.target.value)}
-                  placeholder="新知识库名称(如:产品手册 / 论文集)"
+                  placeholder={t('kb.namePlaceholder')}
                   onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && createKb()}
                 />
                 <Button variant="gradient" onClick={createKb} disabled={creating || !newKbName.trim()}>
-                  {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} 创建
+                  {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} {t('kb.create')}
                 </Button>
               </CardContent>
             </Card>
@@ -287,19 +289,19 @@ export default function KnowledgeBase() {
                           <BookOpen className="h-5 w-5 text-white" />
                         </div>
                         <div className="flex items-center gap-0.5">
-                          <Badge variant="secondary" className="mr-1">{kb.doc_count} 文档</Badge>
+                          <Badge variant="secondary" className="mr-1">{t('chat.docCount', { n: kb.doc_count })}</Badge>
                           {/* ponytail: 管理按钮默认隐藏, group-hover显(移动端常显); stopPropagation防触发进入 */}
                           <button
                             onClick={(e) => { e.stopPropagation(); setRenamingKb(kb); setRenameInput(kb.name) }}
                             className={cn("p-1.5 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground", hoverBtn)}
-                            title="重命名"
+                            title={t('common.rename')}
                           ><Pencil className="h-3.5 w-3.5" /></button>
                           {/* ponytail: default库后端403禁删, 前端直接不渲染删除按钮 */}
                           {kb.id !== "default" && (
                             <button
                               onClick={(e) => { e.stopPropagation(); setDeletingKb(kb); setDeleteInput("") }}
                               className={cn("p-1.5 rounded-md hover:bg-destructive/10 text-muted-foreground hover:text-destructive", hoverBtn)}
-                              title="删除"
+                              title={t('common.delete')}
                             ><Trash2 className="h-3.5 w-3.5" /></button>
                           )}
                         </div>
@@ -317,7 +319,7 @@ export default function KnowledgeBase() {
                   <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-accent">
                     <BookOpen className="h-7 w-7 text-muted-foreground" />
                   </div>
-                  <div className="text-sm text-muted-foreground">暂无知识库,在上方创建第一个</div>
+                  <div className="text-sm text-muted-foreground">{t('kb.empty')}</div>
                 </div>
               )}
             </div>
@@ -336,8 +338,8 @@ export default function KnowledgeBase() {
                   <motion.div animate={dragging ? { scale: 1.1 } : { scale: 1 }} className="mb-3 flex h-14 w-14 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 shadow-md">
                     {uploading ? <Loader2 className="h-7 w-7 text-white animate-spin" /> : <Upload className="h-7 w-7 text-white" />}
                   </motion.div>
-                  <div className="font-medium">{uploading ? "上传中..." : dragging ? "松开上传" : "拖拽 PDF 到此处,或点击选择(可多选)"}</div>
-                  <div className="text-xs text-muted-foreground mt-1">支持 PDF, 自动 Parent-Child 切分 + BGE-M3 向量化</div>
+                  <div className="font-medium">{uploading ? t('kb.uploading') : dragging ? t('kb.dropToUpload') : t('kb.dropHint')}</div>
+                  <div className="text-xs text-muted-foreground mt-1">{t('kb.uploadNote')}</div>
                   <input type="file" accept=".pdf,application/pdf" multiple className="hidden"
                     onChange={(e) => { if (e.target.files?.length) handleFiles(e.target.files); e.target.value = "" }} />
                 </CardContent>
@@ -347,30 +349,30 @@ export default function KnowledgeBase() {
             {/* 上传任务队列(批量/进度) */}
             {uploads.length > 0 && (
               <div className="mb-6 space-y-1.5">
-                {uploads.map((t) => (
-                  <div key={t.id} className="flex items-center gap-3 rounded-lg border border-border/60 bg-muted/30 px-3 py-2">
-                    <FileText className={cn("h-4 w-4 shrink-0", t.status === "error" ? "text-destructive" : t.status === "done" ? "text-emerald-500" : "text-amber-500")} />
+                {uploads.map((task) => (
+                  <div key={task.id} className="flex items-center gap-3 rounded-lg border border-border/60 bg-muted/30 px-3 py-2">
+                    <FileText className={cn("h-4 w-4 shrink-0", task.status === "error" ? "text-destructive" : task.status === "done" ? "text-emerald-500" : "text-amber-500")} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-sm text-foreground/85">{t.name}</span>
+                        <span className="truncate text-sm text-foreground/85">{task.name}</span>
                         <span className="shrink-0 text-[11px] text-muted-foreground">
-                          {t.status === "uploading" && `${t.progress}%`}
-                          {t.status === "confirming" && "入库确认中"}
-                          {t.status === "done" && "完成,入库中"}
-                          {t.status === "error" && (t.error || "失败")}
+                          {task.status === "uploading" && `${task.progress}%`}
+                          {task.status === "confirming" && t('kb.confirming')}
+                          {task.status === "done" && t('kb.doneIngesting')}
+                          {task.status === "error" && (task.error || t('common.failed'))}
                         </span>
                       </div>
-                      {(t.status === "uploading" || t.status === "confirming") && (
+                      {(task.status === "uploading" || task.status === "confirming") && (
                         <div className="mt-1 h-1 overflow-hidden rounded-full bg-muted">
                           <div
                             className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-[width]"
-                            style={{ width: t.status === "confirming" ? "100%" : `${t.progress}%`, opacity: t.status === "confirming" ? 0.4 : 1 }}
+                            style={{ width: task.status === "confirming" ? "100%" : `${task.progress}%`, opacity: task.status === "confirming" ? 0.4 : 1 }}
                           />
                         </div>
                       )}
                     </div>
-                    {(t.status === "done" || t.status === "error") && (
-                      <button onClick={() => removeTask(t.id)} className="shrink-0 rounded p-1 text-muted-foreground/60 hover:bg-accent hover:text-foreground" title="移除">
+                    {(task.status === "done" || task.status === "error") && (
+                      <button onClick={() => removeTask(task.id)} className="shrink-0 rounded p-1 text-muted-foreground/60 hover:bg-accent hover:text-foreground" title={t('common.remove')}>
                         <X className="h-3.5 w-3.5" />
                       </button>
                     )}
@@ -382,16 +384,16 @@ export default function KnowledgeBase() {
             <Card>
               <CardContent className="p-0">
                 <div className="flex items-center justify-between p-4 border-b">
-                  <div className="font-semibold">文档列表 ({docs?.length || 0})</div>
+                  <div className="font-semibold">{t('kb.docsTitle', { n: docs?.length || 0 })}</div>
                   <Button variant="ghost" size="sm" onClick={() => refetch()}>
-                    <Loader2 className="h-4 w-4 mr-1" /> 刷新
+                    <Loader2 className="h-4 w-4 mr-1" /> {t('kb.refresh')}
                   </Button>
                 </div>
                 <div className="divide-y">
                   {docs?.length === 0 && (
                     <div className="p-12 text-center text-muted-foreground text-sm flex flex-col items-center gap-2">
                       <FileText className="h-8 w-8 opacity-40" />
-                      此知识库暂无文档,上传第一个吧
+                      {t('kb.noDocs')}
                     </div>
                   )}
                   {docs?.map((d, i) => (
@@ -419,22 +421,22 @@ export default function KnowledgeBase() {
                           onClick={(e) => { e.stopPropagation(); openPreview(d.id) }}
                           className={hoverBtn}
                         >
-                          <Eye className="h-3.5 w-3.5" /> 预览
+                          <Eye className="h-3.5 w-3.5" /> {t('kb.preview')}
                         </Button>
                         {/* ponytail: 文档删除(hover显/移动端常显, stopPropagation), 调DELETE级联清Qdrant/OSS/MySQL */}
                         <button
                           onClick={(e) => { e.stopPropagation(); setDeletingDoc(d) }}
                           className={cn("p-1.5 rounded-md hover:bg-destructive/10 text-muted-foreground hover:text-destructive", hoverBtn)}
-                          title="删除文档"
+                          title={t('kb.deleteDoc')}
                         ><Trash2 className="h-3.5 w-3.5" /></button>
                         <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform shrink-0", detail[d.id] && "rotate-180")} />
                       </motion.div>
                       {detail[d.id] && detail[d.id] !== "loading" && (
                         <div className="px-4 pb-4 pl-16 text-xs space-y-1">
-                          <div className="text-muted-foreground">阶段: <span className="font-mono">{detail[d.id].stage || "-"}</span></div>
-                          <div className="text-muted-foreground">版本: <span className="font-mono">{detail[d.id].version_id?.slice(0, 8) || "-"}</span></div>
+                          <div className="text-muted-foreground">{t('kb.stage')} <span className="font-mono">{detail[d.id].stage || "-"}</span></div>
+                          <div className="text-muted-foreground">{t('kb.version')} <span className="font-mono">{detail[d.id].version_id?.slice(0, 8) || "-"}</span></div>
                           {detail[d.id].error_msg && (
-                            <div className="text-destructive break-all">错误: {detail[d.id].error_msg}</div>
+                            <div className="text-destructive break-all">{t('kb.error', { message: detail[d.id].error_msg })}</div>
                           )}
                         </div>
                       )}
@@ -451,17 +453,17 @@ export default function KnowledgeBase() {
       <Dialog open={!!previewUrl} onOpenChange={(v) => !v && setPreviewUrl(null)}>
         <DialogContent hideClose className="max-w-4xl h-[85dvh] gap-0 p-0 flex flex-col overflow-hidden">
           <div className="flex items-center justify-between p-3 border-b shrink-0">
-            <span className="font-medium flex items-center gap-2"><FileText className="h-4 w-4" /> 文档预览</span>
+            <span className="font-medium flex items-center gap-2"><FileText className="h-4 w-4" /> {t('kb.docPreview')}</span>
             <div className="flex items-center gap-1">
               <Button variant="ghost" size="sm" onClick={() => previewUrl && window.open(previewUrl, "_blank")}>
-                <ExternalLink className="h-3.5 w-3.5" /> 新标签打开
+                <ExternalLink className="h-3.5 w-3.5" /> {t('kb.openNewTab')}
               </Button>
               <Button variant="ghost" size="icon" onClick={() => setPreviewUrl(null)}>
                 <X className="h-4 w-4" />
               </Button>
             </div>
           </div>
-          <iframe src={previewUrl || undefined} className="flex-1 w-full" title="文档预览" />
+          <iframe src={previewUrl || undefined} className="flex-1 w-full" title={t('kb.docPreview')} />
         </DialogContent>
       </Dialog>
 
@@ -469,13 +471,13 @@ export default function KnowledgeBase() {
       <Dialog open={!!renamingKb} onOpenChange={(v) => !v && setRenamingKb(null)}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><Pencil className="h-4 w-4" /> 重命名知识库</DialogTitle>
+            <DialogTitle className="flex items-center gap-2"><Pencil className="h-4 w-4" /> {t('kb.renameTitle')}</DialogTitle>
           </DialogHeader>
           <Input value={renameInput} onChange={(e) => setRenameInput(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && doRename()} autoFocus />
           <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={() => setRenamingKb(null)}>取消</Button>
-            <Button variant="gradient" size="sm" onClick={doRename} disabled={!renameInput.trim() || renameInput === renamingKb?.name}>保存</Button>
+            <Button variant="ghost" size="sm" onClick={() => setRenamingKb(null)}>{t('common.cancel')}</Button>
+            <Button variant="gradient" size="sm" onClick={doRename} disabled={!renameInput.trim() || renameInput === renamingKb?.name}>{t('common.save')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -484,19 +486,20 @@ export default function KnowledgeBase() {
       <Dialog open={!!deletingKb} onOpenChange={(v) => !v && setDeletingKb(null)}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-destructive"><AlertTriangle className="h-4 w-4" /> 删除知识库</DialogTitle>
+            <DialogTitle className="flex items-center gap-2 text-destructive"><AlertTriangle className="h-4 w-4" /> {t('kb.deleteTitle')}</DialogTitle>
             <DialogDescription>
-              将删除「{deletingKb?.name}」及其 {deletingKb?.doc_count} 个文档的全部数据（向量/原文/元数据），<b className="text-foreground">不可恢复</b>。
+              {t('kb.deleteKbBody', { name: deletingKb?.name ?? '', n: deletingKb?.doc_count ?? 0 })}
+              <b className="text-foreground">{t('common.irreversible')}</b>{t('kb.deleteKbTail')}
             </DialogDescription>
           </DialogHeader>
           <div>
-            <p className="text-xs text-muted-foreground mb-1">请输入知识库名称确认：</p>
+            <p className="text-xs text-muted-foreground mb-1">{t('kb.confirmName')}</p>
             <Input value={deleteInput} onChange={(e) => setDeleteInput(e.target.value)} placeholder={deletingKb?.name} autoFocus />
           </div>
           <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={() => setDeletingKb(null)}>取消</Button>
+            <Button variant="ghost" size="sm" onClick={() => setDeletingKb(null)}>{t('common.cancel')}</Button>
             <Button variant="destructive" size="sm" onClick={doDelete} disabled={deleteInput !== deletingKb?.name}>
-              <Trash2 className="h-3.5 w-3.5" /> 确认删除
+              <Trash2 className="h-3.5 w-3.5" /> {t('kb.confirmDelete')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -506,15 +509,17 @@ export default function KnowledgeBase() {
       <Dialog open={!!deletingDoc} onOpenChange={(v) => !v && setDeletingDoc(null)}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-destructive"><AlertTriangle className="h-4 w-4" /> 删除文档</DialogTitle>
+            <DialogTitle className="flex items-center gap-2 text-destructive"><AlertTriangle className="h-4 w-4" /> {t('kb.deleteDoc')}</DialogTitle>
             <DialogDescription>
-              将删除文档「{deletingDoc?.title}」及其全部向量与原文，<b className="text-foreground">不可恢复</b>。删除后该文档不再被检索到。
+              {t('kb.deleteDocBody', { title: deletingDoc?.title ?? '' })}
+              <b className="text-foreground">{t('common.irreversible')}</b>
+              {t('kb.deleteDocTail')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={() => setDeletingDoc(null)}>取消</Button>
+            <Button variant="ghost" size="sm" onClick={() => setDeletingDoc(null)}>{t('common.cancel')}</Button>
             <Button variant="destructive" size="sm" onClick={doDeleteDoc}>
-              <Trash2 className="h-3.5 w-3.5" /> 确认删除
+              <Trash2 className="h-3.5 w-3.5" /> {t('kb.confirmDelete')}
             </Button>
           </DialogFooter>
         </DialogContent>

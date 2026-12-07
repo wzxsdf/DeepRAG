@@ -1,3 +1,4 @@
+import { t, useLang } from "@/lib/i18n"
 // Agent 执行过程时间轴 - 实时展示节点进度/检索明细/工具调用/规划
 // streaming 中默认展开实时追加, 完成后自动折叠为摘要行
 
@@ -26,9 +27,9 @@ const STEP_ICON: Record<string, typeof Compass> = {
 
 // 摘要统计: 步数 + 工具调用次数
 function summary(trace: TraceItem[]): string {
-  const tools = trace.filter((t) => t.kind === 'tool').length;
-  const base = `执行过程 · ${trace.length} 步`;
-  return tools > 0 ? `${base} · 工具 ${tools} 次` : base;
+  const tools = trace.filter((item) => item.kind === 'tool').length;
+  const base = t('trace.base', { n: trace.length });
+  return tools > 0 ? t('trace.baseTools', { base, n: tools }) : base;
 }
 
 // 单条工具调用的参数紧凑展示
@@ -43,7 +44,7 @@ function toolArgs(args?: Record<string, unknown>): string {
 
 // 单条轨迹
 function TraceRow({ item }: { item: TraceItem }) {
-  const running = item.kind === 'tool' && (!item.result || item.result === '(执行中)');
+  const running = item.kind === 'tool' && (!item.result || item.result === t('chat.running'));
 
   const line = (() => {
     switch (item.kind) {
@@ -62,7 +63,7 @@ function TraceRow({ item }: { item: TraceItem }) {
           <>
             <Wrench className="h-3.5 w-3.5 shrink-0 text-violet-500" />
             <span className="font-medium text-foreground/90">
-              调用工具「{item.name}」
+              {t('trace.callTool', { name: item.name ?? '' })}
               {toolArgs(item.args) && (
                 <span className="ml-1 font-mono text-xs text-muted-foreground">{toolArgs(item.args)}</span>
               )}
@@ -83,8 +84,8 @@ function TraceRow({ item }: { item: TraceItem }) {
           <>
             <Library className="h-3.5 w-3.5 shrink-0 text-primary" />
             <span className="font-medium text-foreground/90">
-              检索「{(item.query || '').slice(0, 40)}」
-              <span className="ml-1 text-muted-foreground">命中 {item.found ?? 0} 条</span>
+              {t('trace.search', { query: (item.query || '').slice(0, 40) })}
+              <span className="ml-1 text-muted-foreground">{t('trace.hits', { n: item.found ?? 0 })}</span>
             </span>
             {item.snippets && item.snippets.length > 0 && (
               <div className="mt-1 w-full space-y-1">
@@ -105,7 +106,7 @@ function TraceRow({ item }: { item: TraceItem }) {
           <>
             <Workflow className="h-3.5 w-3.5 shrink-0 text-violet-500" />
             <span className="font-medium text-foreground/90">
-              规划 {item.steps?.length ?? 0} 步
+              {t('trace.plan', { n: item.steps?.length ?? 0 })}
               {item.steps && (
                 <span className="ml-1 text-muted-foreground">
                   {item.steps.map((s) => s.type).join(' → ')}
@@ -119,7 +120,7 @@ function TraceRow({ item }: { item: TraceItem }) {
           <>
             <Workflow className="h-3.5 w-3.5 shrink-0 text-violet-500" />
             <span className="font-medium text-foreground/90">
-              执行 {item.stepType}
+              {t('trace.execute', { type: item.stepType ?? '' })}
               {item.arg && <span className="ml-1 font-mono text-xs text-muted-foreground">{String(item.arg).slice(0, 60)}</span>}
             </span>
             {item.result && (
@@ -153,6 +154,7 @@ interface ThinkingTraceProps {
 }
 
 export function ThinkingTrace({ trace, running }: ThinkingTraceProps) {
+  useLang();
   const [open, setOpen] = useState(running);
 
   // 流式结束自动折叠(答案接管视觉焦点), 可点击摘要行再展开
@@ -172,7 +174,7 @@ export function ThinkingTrace({ trace, running }: ThinkingTraceProps) {
         {running ? (
           <span className="flex items-center gap-1.5">
             <Loader2 className="h-3 w-3 animate-spin text-primary" />
-            执行中 · 已 {trace.length} 步
+            {t('trace.running', { n: trace.length })}
           </span>
         ) : (
           summary(trace)

@@ -1,3 +1,4 @@
+import { t, useLang } from "@/lib/i18n"
 import { useState, type FormEvent } from "react"
 import { useNavigate, Link, Navigate } from "react-router-dom"
 import { motion } from "framer-motion"
@@ -10,6 +11,7 @@ import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 
 export default function Login() {
+  useLang();
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [loading, setLoading] = useState(false)
@@ -25,10 +27,10 @@ export default function Login() {
     try {
       const { token, user } = await authApi.login({ email, password })
       setAuth(token, user)
-      toast.success("登录成功")
+      toast.success(t('login.success'))
       navigate("/chat")
     } catch (err) {
-      toast.error((err as { response?: { data?: { detail?: string } } }).response?.data?.detail || "登录失败")
+      toast.error((err as { response?: { data?: { detail?: string } } }).response?.data?.detail || t('login.failed'))
     } finally {
       setLoading(false)
     }
@@ -42,30 +44,30 @@ export default function Login() {
             <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 shadow-lg">
               <Sparkles className="h-6 w-6 text-white" />
             </div>
-            <CardTitle className="text-2xl">欢迎回来</CardTitle>
-            <CardDescription>登录 DeepRAG Agentic RAG 平台</CardDescription>
+            <CardTitle className="text-2xl">{t('login.title')}</CardTitle>
+            <CardDescription>{t('login.subtitle')}</CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={submit} className="space-y-4">
               <div className="space-y-2">
-                <label className="text-sm font-medium">邮箱</label>
+                <label className="text-sm font-medium">{t('common.email')}</label>
                 <div className="relative">
                   <Mail className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                   <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" className="pl-9" required />
                 </div>
               </div>
               <div className="space-y-2">
-                <label className="text-sm font-medium">密码</label>
+                <label className="text-sm font-medium">{t('common.password')}</label>
                 <div className="relative">
                   <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                   <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••" className="pl-9" required />
                 </div>
               </div>
               <Button type="submit" variant="gradient" className="w-full" disabled={loading}>
-                {loading ? "登录中..." : "登录"}
+                {loading ? t('login.signingIn') : t('login.signIn')}
               </Button>
               <div className="text-center text-sm text-muted-foreground">
-                还没有账号？ <Link to="/register" className="text-primary hover:underline">立即注册</Link>
+                {t('login.noAccount')} <Link to="/register" className="text-primary hover:underline">{t('login.registerNow')}</Link>
               </div>
             </form>
           </CardContent>

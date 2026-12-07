@@ -1,8 +1,12 @@
+import { t } from "@/lib/i18n"
 // 聊天状态管理 - Zustand store
 
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { chatApi, type Citation } from '@/api/chat';
+
+// 后端工具调用事件的固定占位 result(协议值, 不是界面文案).
+const RUNNING_RESULT = '\u6267\u884c\u4e2d'; // backend protocol placeholder, not UI copy
 
 // 检索片段(后端thought:tag=retrieval事件的snippets)
 export interface TraceSnippet {
@@ -227,7 +231,7 @@ export const useChatStore = create<ChatState>()(
             const trace = (msg.trace || []).map(it => {
               const match = callId
                 ? it.kind === 'tool' && it.callId === callId
-                : it.kind === 'tool' && it.name === name && it.result === '(执行中)';
+                : it.kind === 'tool' && it.name === name && it.result === RUNNING_RESULT;
               return match ? { ...it, result, callId: it.callId ?? callId } : it;
             });
             return { ...msg, trace };
@@ -241,14 +245,14 @@ export const useChatStore = create<ChatState>()(
           const data = await chatApi.conversations();
           const sessions: ConversationSession[] = (Array.isArray(data) ? data : []).map((c: any) => ({
             id: c.id,
-            title: c.title || '新对话',
+            title: c.title || t('sidebar.newChat'),
             createdAt: new Date(c.updated_at),
             lastActivity: new Date(c.updated_at),
             messageCount: c.messages ?? 0
           }));
           set({ sessions });
         } catch (error) {
-          console.error('加载会话列表失败:', error);
+          console.error(t('store.loadListFailed'), error);
         }
       },
 
@@ -267,7 +271,7 @@ export const useChatStore = create<ChatState>()(
           localStorage.setItem('chat-current-session', id);
           return true;
         } catch (error) {
-          console.error('加载会话消息失败:', error);
+          console.error(t('store.loadMessagesFailed'), error);
           return false;
         }
       },
@@ -277,7 +281,7 @@ export const useChatStore = create<ChatState>()(
         try {
           await chatApi.removeConversation(id);
         } catch (error) {
-          console.error('删除会话失败:', error);
+          console.error(t('store.deleteFailed'), error);
           return false;
         }
         const wasCurrent = get().currentSessionId === id;

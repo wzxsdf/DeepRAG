@@ -1,3 +1,4 @@
+import { locale, t, useLang } from "@/lib/i18n"
 // 记忆管理页 - 长期记忆(agent_memory) + 用户画像facts(user_facts) + 整合器
 // 后端已收紧为"仅本人"(JWT推导); 未启用时(metrics.memory空)显示引导卡
 
@@ -21,22 +22,22 @@ import { cn } from '@/lib/utils';
 
 // memory_type → 中文标签与配色
 const TYPE_META: Record<string, { label: string; cls: string }> = {
-  episodic: { label: '情景记忆', cls: 'bg-sky-500/10 text-sky-600' },
-  semantic: { label: '语义记忆', cls: 'bg-emerald-500/10 text-emerald-600' },
-  procedural: { label: '程序记忆', cls: 'bg-violet-500/10 text-violet-600' },
+  episodic: { label: t('memory.episodic'), cls: 'bg-sky-500/10 text-sky-600' },
+  semantic: { label: t('memory.semantic'), cls: 'bg-emerald-500/10 text-emerald-600' },
+  procedural: { label: t('memory.procedural'), cls: 'bg-violet-500/10 text-violet-600' },
 };
 
 const TYPE_FILTERS: { key: MemoryType | ''; label: string }[] = [
-  { key: '', label: '全部' },
-  { key: 'episodic', label: '情景' },
-  { key: 'semantic', label: '语义' },
-  { key: 'procedural', label: '程序' },
+  { key: '', label: t('common.all') },
+  { key: 'episodic', label: t('memory.episodicShort') },
+  { key: 'semantic', label: t('memory.semanticShort') },
+  { key: 'procedural', label: t('memory.proceduralShort') },
 ];
 
 function fmtTime(ts: string | null): string {
   if (!ts) return '-';
   const d = new Date(ts);
-  return isNaN(d.getTime()) ? ts : d.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return isNaN(d.getTime()) ? ts : d.toLocaleString(locale(), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 // 编辑长期记忆弹窗(content + importance)
@@ -63,14 +64,14 @@ function EditMemoryDialog({ item, onClose }: { item: MemoryItem | null; onClose:
     },
     onSuccess: (r) => {
       if (r.status === 'ok') {
-        toast.success('记忆已更新');
+        toast.success(t('memory.updated'));
         qc.invalidateQueries({ queryKey: ['memories'] });
         onClose();
       } else {
-        toast.error(r.reason === 'forbidden' ? '无权修改该记忆' : '更新失败');
+        toast.error(r.reason === 'forbidden' ? t('memory.noEditPermission') : t('common.updateFailed'));
       }
     },
-    onError: () => toast.error('更新失败'),
+    onError: () => toast.error(t('common.updateFailed')),
   });
 
   const contentChanged = content.trim() !== (item?.content ?? '');
@@ -79,18 +80,18 @@ function EditMemoryDialog({ item, onClose }: { item: MemoryItem | null; onClose:
     <Dialog open={!!item} onOpenChange={(v) => !v && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>编辑记忆</DialogTitle>
-          <DialogDescription>修改内容会重新生成向量；重要程度影响检索排序与衰减</DialogDescription>
+          <DialogTitle>{t('memory.editTitle')}</DialogTitle>
+          <DialogDescription>{t('memory.editHint')}</DialogDescription>
         </DialogHeader>
         <textarea
           value={content}
           onChange={(e) => setContent(e.target.value)}
           rows={4}
           className="w-full resize-none rounded-lg border border-border bg-background p-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20"
-          placeholder="记忆内容"
+          placeholder={t('memory.content')}
         />
         <div className="flex items-center gap-3">
-          <span className="text-sm text-muted-foreground">重要程度</span>
+          <span className="text-sm text-muted-foreground">{t('memory.importance')}</span>
           <input
             type="range" min={0} max={1} step={0.05}
             value={Number(importance) || 0}
@@ -100,19 +101,19 @@ function EditMemoryDialog({ item, onClose }: { item: MemoryItem | null; onClose:
           <span className="w-10 text-right font-mono text-xs text-foreground">{(Number(importance) || 0).toFixed(2)}</span>
         </div>
         <DialogFooter>
-          <Button variant="ghost" size="sm" onClick={onClose}>取消</Button>
+          <Button variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button
             variant="gradient" size="sm"
             disabled={!content.trim() || mut.isPending}
             onClick={() => mut.mutate()}
           >
             {mut.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            保存
+            {t('common.save')}
           </Button>
         </DialogFooter>
         {/* content未变时提示将仅更新重要程度 */}
         {contentChanged ? null : (
-          <p className="-mt-2 text-center text-[11px] text-muted-foreground/70">将仅更新重要程度</p>
+          <p className="-mt-2 text-center text-[11px] text-muted-foreground/70">{t('memory.importanceOnly')}</p>
         )}
       </DialogContent>
     </Dialog>
@@ -123,7 +124,7 @@ function EditMemoryDialog({ item, onClose }: { item: MemoryItem | null; onClose:
 function MemoryCard({ item, onEdit, onDelete, index }: {
   item: MemoryItem; onEdit: () => void; onDelete: () => void; index: number;
 }) {
-  const meta = TYPE_META[item.memory_type] || { label: item.memory_type || '未知', cls: 'bg-muted text-muted-foreground' };
+  const meta = TYPE_META[item.memory_type] || { label: item.memory_type || t('common.unknown'), cls: 'bg-muted text-muted-foreground' };
   return (
     <motion.div
       initial={{ opacity: 0, y: 8 }}
@@ -140,10 +141,10 @@ function MemoryCard({ item, onEdit, onDelete, index }: {
           <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
             <span className={cn('rounded-full px-2 py-0.5 font-medium', meta.cls)}>{meta.label}</span>
             <span className="flex items-center gap-1"><Clock className="h-3 w-3" />{fmtTime(item.created_at)}</span>
-            <span>访问 {item.access_count} 次</span>
+            <span>{t('memory.visits', { n: item.access_count })}</span>
           </div>
           <div className="mt-2 flex items-center gap-2">
-            <span className="text-[11px] text-muted-foreground">重要度</span>
+            <span className="text-[11px] text-muted-foreground">{t('memory.importanceShort')}</span>
             <div className="h-1.5 w-28 overflow-hidden rounded-full bg-muted">
               <div
                 className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-violet-500"
@@ -154,10 +155,10 @@ function MemoryCard({ item, onEdit, onDelete, index }: {
           </div>
         </div>
         <div className="flex shrink-0 gap-1 opacity-0 transition-opacity group-hover:opacity-100 max-md:opacity-100">
-          <button onClick={onEdit} className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" title="编辑">
+          <button onClick={onEdit} className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" title={t('common.edit')}>
             <Pencil className="h-3.5 w-3.5" />
           </button>
-          <button onClick={onDelete} className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive" title="删除">
+          <button onClick={onDelete} className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive" title={t('common.delete')}>
             <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -184,10 +185,10 @@ function FactCard({ fact, onEdit, onDelete, index }: {
       </div>
       <span className="shrink-0 text-[10px] text-muted-foreground/70">{fmtTime(fact.updated_at)}</span>
       <div className="flex shrink-0 gap-1 opacity-0 transition-opacity group-hover:opacity-100 max-md:opacity-100">
-        <button onClick={onEdit} className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" title="编辑">
+        <button onClick={onEdit} className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" title={t('common.edit')}>
           <Pencil className="h-3 w-3" />
         </button>
-        <button onClick={onDelete} className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive" title="删除">
+        <button onClick={onDelete} className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive" title={t('common.delete')}>
           <Trash2 className="h-3 w-3" />
         </button>
       </div>
@@ -210,33 +211,33 @@ function FactDialog({ open, initial, onClose }: { open: boolean; initial: FactIt
     mutationFn: () => memoryApi.upsertFact(key, value),
     onSuccess: (r) => {
       if (r.status === 'ok') {
-        toast.success(initial ? '画像已更新' : '画像已添加');
+        toast.success(initial ? t('memory.profileUpdated') : t('memory.profileAdded'));
         qc.invalidateQueries({ queryKey: ['facts'] });
         qc.invalidateQueries({ queryKey: ['metrics'] });
         onClose();
       } else {
-        toast.error(r.reason === 'forbidden' ? '无权操作' : '保存失败');
+        toast.error(r.reason === 'forbidden' ? t('common.noPermission') : t('common.saveFailed'));
       }
     },
-    onError: () => toast.error('保存失败'),
+    onError: () => toast.error(t('common.saveFailed')),
   });
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>{initial ? '编辑画像事实' : '新增画像事实'}</DialogTitle>
-          <DialogDescription>键会自动归一化(同义词映射)；密码/token 等敏感值会被拒绝入库</DialogDescription>
+          <DialogTitle>{initial ? t('memory.editFact') : t('memory.addFact')}</DialogTitle>
+          <DialogDescription>{t('memory.factHint')}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
-          <Input value={key} onChange={(e) => setKey(e.target.value)} placeholder="键, 如 preferred_language" disabled={!!initial} />
-          <Input value={value} onChange={(e) => setValue(e.target.value)} placeholder="值, 如 Python" />
+          <Input value={key} onChange={(e) => setKey(e.target.value)} placeholder={t('memory.keyPlaceholder')} disabled={!!initial} />
+          <Input value={value} onChange={(e) => setValue(e.target.value)} placeholder={t('memory.valuePlaceholder')} />
         </div>
         <DialogFooter>
-          <Button variant="ghost" size="sm" onClick={onClose}>取消</Button>
+          <Button variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button>
           <Button variant="gradient" size="sm" disabled={!key.trim() || !value.trim() || mut.isPending} onClick={() => mut.mutate()}>
             {mut.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            保存
+            {t('common.save')}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -245,6 +246,7 @@ function FactDialog({ open, initial, onClose }: { open: boolean; initial: FactIt
 }
 
 export default function Memory() {
+  useLang();
   const qc = useQueryClient();
   const [typeFilter, setTypeFilter] = useState<MemoryType | ''>('');
   const [editing, setEditing] = useState<MemoryItem | null>(null);
@@ -258,36 +260,39 @@ export default function Memory() {
   const consolidate = useMutation({
     mutationFn: memoryApi.consolidate,
     onSuccess: (r) => {
-      if (r.skipped) { toast.error('记忆整合未启用'); return; }
-      toast.success(`整合完成: 去重 ${r.stats?.deduped ?? 0} 条, 提炼 ${r.stats?.abstracted ?? 0} 条`);
+      if (r.skipped) { toast.error(t('memory.consolidationDisabled')); return; }
+      toast.success(t('memory.consolidated', {
+        deduped: r.stats?.deduped ?? 0,
+        abstracted: r.stats?.abstracted ?? 0,
+      }));
       qc.invalidateQueries({ queryKey: ['consStatus'] });
       qc.invalidateQueries({ queryKey: ['memories'] });
     },
-    onError: () => toast.error('整合触发失败'),
+    onError: () => toast.error(t('memory.consolidationFailed')),
   });
 
   const deleteMemory = useMutation({
     mutationFn: memoryApi.remove,
     onSuccess: (r) => {
       if (r.status === 'ok') {
-        toast.success('记忆已删除');
+        toast.success(t('memory.deleted'));
         qc.invalidateQueries({ queryKey: ['memories'] });
         qc.invalidateQueries({ queryKey: ['metrics'] });
       } else {
-        toast.error(r.reason === 'forbidden' ? '无权删除该记忆' : '删除失败');
+        toast.error(r.reason === 'forbidden' ? t('memory.noDeletePermission') : t('common.deleteFailed'));
       }
     },
-    onError: () => toast.error('删除失败'),
+    onError: () => toast.error(t('common.deleteFailed')),
   });
 
   const deleteFact = useMutation({
     mutationFn: memoryApi.removeFact,
     onSuccess: () => {
-      toast.success('画像已删除');
+      toast.success(t('memory.profileDeleted'));
       qc.invalidateQueries({ queryKey: ['facts'] });
       qc.invalidateQueries({ queryKey: ['metrics'] });
     },
-    onError: () => toast.error('删除失败'),
+    onError: () => toast.error(t('common.deleteFailed')),
   });
 
   const memEnabled = !!metrics.data?.memory && Object.keys(metrics.data.memory).length > 0;
@@ -296,9 +301,9 @@ export default function Memory() {
   const cons = consStatus.data?.consolidator;
 
   const kpis = [
-    { icon: Brain, label: '长期记忆', value: metrics.data?.memory?.agent_memory_total, tone: 'from-indigo-500 to-violet-500' },
-    { icon: User, label: '画像事实', value: metrics.data?.memory?.user_facts_total, tone: 'from-sky-500 to-indigo-500' },
-    { icon: Database, label: '待写入队列', value: metrics.data?.memory?.queue_pending, tone: 'from-violet-500 to-fuchsia-500' },
+    { icon: Brain, label: t('memory.longTerm'), value: metrics.data?.memory?.agent_memory_total, tone: 'from-indigo-500 to-violet-500' },
+    { icon: User, label: t('memory.profileFacts'), value: metrics.data?.memory?.user_facts_total, tone: 'from-sky-500 to-indigo-500' },
+    { icon: Database, label: t('memory.pendingQueue'), value: metrics.data?.memory?.queue_pending, tone: 'from-violet-500 to-fuchsia-500' },
   ];
 
   return (
@@ -308,18 +313,18 @@ export default function Memory() {
         <div className="flex items-center justify-between">
           <div>
             <h1 className="flex items-center gap-2 text-2xl font-bold text-foreground">
-              <Brain className="h-6 w-6 text-primary" /> 记忆管理
+              <Brain className="h-6 w-6 text-primary" /> {t('memory.title')}
             </h1>
-            <p className="mt-1 text-sm text-muted-foreground">长期记忆与用户画像的查看、修正与整合</p>
+            <p className="mt-1 text-sm text-muted-foreground">{t('memory.subtitle')}</p>
           </div>
           <Button
             variant="gradient" size="sm"
             disabled={consolidate.isPending || cons?.running}
             onClick={() => consolidate.mutate()}
-            title="对当前用户执行去重+抽象提炼"
+            title={t('memory.consolidateHint')}
           >
             {(consolidate.isPending || cons?.running) ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-            记忆整合
+            {t('memory.consolidate')}
           </Button>
         </div>
 
@@ -328,12 +333,17 @@ export default function Memory() {
           <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
             <Info className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
             <div className="text-sm text-foreground/80">
-              <p className="font-medium text-amber-600">长期记忆未启用</p>
+              <p className="font-medium text-amber-600">{t('memory.disabled')}</p>
               <p className="mt-1 text-muted-foreground">
-                在 <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">.env</code> 中设置{' '}
-                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">MEMORY_LONG_TERM_ENABLED=true</code> 与{' '}
+                {t('memory.enableIn')}{' '}
+                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">.env</code>{' '}
+                {t('memory.enableSet')}{' '}
+                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">MEMORY_LONG_TERM_ENABLED=true</code>{' '}
+                {t('memory.enableAnd')}{' '}
                 <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">MEMORY_AUTO_WRITE=true</code>{' '}
-                并重启后端。开启后对话会自动沉淀记忆与画像，<code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">agent_memory</code> 集合与相关表自动创建。
+                {t('memory.enableAfter')}
+                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">agent_memory</code>
+                {t('memory.enableTail')}
               </p>
             </div>
           </div>
@@ -363,7 +373,7 @@ export default function Memory() {
         {/* 长期记忆区 */}
         <div className="space-y-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-foreground">长期记忆</h2>
+            <h2 className="text-base font-semibold text-foreground">{t('memory.longTerm')}</h2>
             <div className="flex items-center gap-1">
               {TYPE_FILTERS.map((f) => (
                 <button
@@ -382,17 +392,17 @@ export default function Memory() {
           {memories.isLoading ? (
             <div className="flex justify-center py-10"><Loader2 className="h-5 w-5 animate-spin text-primary" /></div>
           ) : memories.data?.skipped ? (
-            <div className="rounded-xl border border-border/60 bg-muted/30 p-8 text-center text-sm text-muted-foreground">长期记忆未启用</div>
+            <div className="rounded-xl border border-border/60 bg-muted/30 p-8 text-center text-sm text-muted-foreground">{t('memory.disabled')}</div>
           ) : memItems.length === 0 ? (
             <div className="rounded-xl border border-border/60 bg-muted/30 p-8 text-center text-sm text-muted-foreground">
-              暂无记忆 — 开启自动写入后，对话中的稳定偏好会沉淀到这里
+              {t('memory.empty')}
             </div>
           ) : (
             <div className="space-y-2">
               {memItems.map((m, i) => (
                 <MemoryCard key={m.id} item={m} index={i}
                   onEdit={() => setEditing(m)}
-                  onDelete={() => { if (window.confirm('删除这条记忆？')) deleteMemory.mutate(m.id); }} />
+                  onDelete={() => { if (window.confirm(t('memory.deleteConfirm'))) deleteMemory.mutate(m.id); }} />
               ))}
             </div>
           )}
@@ -401,25 +411,25 @@ export default function Memory() {
         {/* 用户画像区 */}
         <div className="space-y-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-foreground">用户画像</h2>
+            <h2 className="text-base font-semibold text-foreground">{t('memory.profile')}</h2>
             <Button variant="outline" size="sm" onClick={() => setFactDialog({ open: true, initial: null })}>
-              <Plus className="h-3.5 w-3.5" /> 新增
+              <Plus className="h-3.5 w-3.5" /> {t('memory.add')}
             </Button>
           </div>
           {facts.isLoading ? (
             <div className="flex justify-center py-10"><Loader2 className="h-5 w-5 animate-spin text-primary" /></div>
           ) : facts.data?.skipped ? (
-            <div className="rounded-xl border border-border/60 bg-muted/30 p-8 text-center text-sm text-muted-foreground">画像存储未启用</div>
+            <div className="rounded-xl border border-border/60 bg-muted/30 p-8 text-center text-sm text-muted-foreground">{t('memory.profileDisabled')}</div>
           ) : factItems.length === 0 ? (
             <div className="rounded-xl border border-border/60 bg-muted/30 p-8 text-center text-sm text-muted-foreground">
-              暂无画像事实 — 对话中提到的语言/框架/职位等会自动抽取到这里
+              {t('memory.noFacts')}
             </div>
           ) : (
             <div className="space-y-2">
               {factItems.map((f, i) => (
                 <FactCard key={f.fact_key} fact={f} index={i}
                   onEdit={() => setFactDialog({ open: true, initial: f })}
-                  onDelete={() => { if (window.confirm(`删除画像「${f.fact_key}」？`)) deleteFact.mutate(f.fact_key); }} />
+                  onDelete={() => { if (window.confirm(t('memory.deleteFactConfirm', { name: f.fact_key }))) deleteFact.mutate(f.fact_key); }} />
               ))}
             </div>
           )}
@@ -430,28 +440,28 @@ export default function Memory() {
           <div className="rounded-xl border border-border bg-card p-4">
             <div className="flex items-center gap-2">
               <Zap className={cn('h-4 w-4', cons.running ? 'animate-pulse text-primary' : 'text-muted-foreground')} />
-              <h3 className="text-sm font-semibold text-foreground">记忆整合器</h3>
+              <h3 className="text-sm font-semibold text-foreground">{t('memory.consolidator')}</h3>
               <Badge variant={cons.running ? 'default' : 'secondary'} className="ml-auto">
-                {cons.running ? '运行中' : '空闲'}
+                {cons.running ? t('memory.running') : t('memory.idle')}
               </Badge>
             </div>
             <div className="mt-3 grid grid-cols-2 gap-3 text-xs text-muted-foreground md:grid-cols-4">
-              <div>累计运行 <span className="font-mono text-foreground">{cons.run_count}</span> 次</div>
-              <div>上次运行 <span className="text-foreground">{fmtTime(cons.last_run_at)}</span></div>
-              <div>去重 <span className="font-mono text-foreground">{cons.last_stats?.total_deduped ?? cons.last_stats?.deduped ?? 0}</span> 条</div>
-              <div>提炼 <span className="font-mono text-foreground">{cons.last_stats?.total_abstracted ?? cons.last_stats?.abstracted ?? 0}</span> 条</div>
+              <div>{t('memory.runsTotal', { n: cons.run_count })}</div>
+              <div>{t('memory.lastRunAt', { time: fmtTime(cons.last_run_at) })}</div>
+              <div>{t('memory.dedupCount', { n: cons.last_stats?.total_deduped ?? cons.last_stats?.deduped ?? 0 })}</div>
+              <div>{t('memory.extractedCount', { n: cons.last_stats?.total_abstracted ?? cons.last_stats?.abstracted ?? 0 })}</div>
             </div>
             {cons.last_error && (
               <p className="mt-2 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive">{cons.last_error}</p>
             )}
             <p className="mt-2 text-[11px] text-muted-foreground/70">
-              整合会对本人记忆执行语义去重（≥0.88 视为重复，保留更长内容）与主题提炼（≥3 条情景记忆聚合成语义记忆）
+              {t('memory.consolidateNote')}
             </p>
           </div>
         )}
 
         <div className="flex items-center gap-1.5 pb-4 text-[11px] text-muted-foreground/60">
-          <RefreshCw className="h-3 w-3" /> 指标每 30 秒自动刷新
+          <RefreshCw className="h-3 w-3" /> {t('memory.refreshNote')}
         </div>
       </div>
 

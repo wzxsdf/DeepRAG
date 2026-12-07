@@ -1,3 +1,4 @@
+import { t, useLang } from "@/lib/i18n"
 import { useState, type FormEvent } from "react"
 import { useNavigate, Link, Navigate } from "react-router-dom"
 import { motion } from "framer-motion"
@@ -10,6 +11,7 @@ import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 
 export default function Register() {
+  useLang();
   const [name, setName] = useState("")
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
@@ -26,10 +28,10 @@ export default function Register() {
     try {
       const { token, user } = await authApi.register({ email, password, name })
       setAuth(token, user)
-      toast.success("注册成功")
+      toast.success(t('register.success'))
       navigate("/chat")
     } catch (err) {
-      toast.error((err as { response?: { data?: { detail?: string } } }).response?.data?.detail || "注册失败")
+      toast.error((err as { response?: { data?: { detail?: string } } }).response?.data?.detail || t('register.failed'))
     } finally {
       setLoading(false)
     }
@@ -43,37 +45,37 @@ export default function Register() {
             <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500 to-indigo-500 shadow-lg">
               <Sparkles className="h-6 w-6 text-white" />
             </div>
-            <CardTitle className="text-2xl">创建账号</CardTitle>
-            <CardDescription>加入 DeepRAG,开启 Agentic RAG</CardDescription>
+            <CardTitle className="text-2xl">{t('register.title')}</CardTitle>
+            <CardDescription>{t('register.subtitle')}</CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={submit} className="space-y-4">
               <div className="space-y-2">
-                <label className="text-sm font-medium">昵称</label>
+                <label className="text-sm font-medium">{t('register.name')}</label>
                 <div className="relative">
                   <User className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                  <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="你的名字" className="pl-9" />
+                  <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('register.namePlaceholder')} className="pl-9" />
                 </div>
               </div>
               <div className="space-y-2">
-                <label className="text-sm font-medium">邮箱</label>
+                <label className="text-sm font-medium">{t('common.email')}</label>
                 <div className="relative">
                   <Mail className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                   <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" className="pl-9" required />
                 </div>
               </div>
               <div className="space-y-2">
-                <label className="text-sm font-medium">密码</label>
+                <label className="text-sm font-medium">{t('common.password')}</label>
                 <div className="relative">
                   <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                  <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="至少6位" className="pl-9" required />
+                  <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={t('register.passwordPlaceholder')} className="pl-9" required />
                 </div>
               </div>
               <Button type="submit" variant="gradient" className="w-full" disabled={loading}>
-                {loading ? "注册中..." : "注册"}
+                {loading ? t('register.signingUp') : t('register.signUp')}
               </Button>
               <div className="text-center text-sm text-muted-foreground">
-                已有账号？ <Link to="/login" className="text-primary hover:underline">登录</Link>
+                {t('register.haveAccount')} <Link to="/login" className="text-primary hover:underline">{t('login.signIn')}</Link>
               </div>
             </form>
           </CardContent>
