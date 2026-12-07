@@ -12,8 +12,23 @@ from typing import Awaitable, Callable, Optional
 
 from src.core.logging import log
 
-# ponytail: token 估算 — 4字符≈1token(中英混合经验值, 避免引tiktoken依赖)
-CHARS_PER_TOKEN = 4
+# ponytail: token估算(20261208校准) — 旧口径chars/4对中文严重低估: 中文≈1字/1token, chars/4
+# 只计0.25, max_context_tokens=2000实际放进~8k字符, 压缩触发线几乎不打(长对话context持续膨胀)。
+# 改CJK计数: CJK字符×1.0(偏保守, 出错朝"提前压缩"方向才安全) + 其余字符×0.25(ASCII经验值,
+# 对英文与旧口径一致)。不引tiktoken, 依赖零新增。
+_CJK_RANGES = (
+    (0x4E00, 0x9FFF),   # CJK统一表意
+    (0x3400, 0x4DBF),   # CJK扩展A
+    (0x3000, 0x303F),   # CJK符号/标点
+    (0xFF00, 0xFFEF),   # 全角字符
+    (0x3040, 0x30FF),   # 日文假名
+)
+
+
+def _char_weight(ch: str) -> float:
+    """单字符token权重: CJK≈1(保守), 其余≈0.25(ASCII经验值)。"""
+    o = ord(ch)
+    return 1.0 if any(lo <= o <= hi for lo, hi in _CJK_RANGES) else 0.25
 
 # 摘要提示词: 聚焦"下次任务有用"的信息(关键决策/偏好/确认), 对应设计文档"存什么"过滤标准
 _SUMMARIZE_PROMPT = """把以下对话历史压缩成一段简洁摘要, 供后续对话参考。
@@ -128,7 +143,8 @@ class ShortTermMemoryManager:
             summary=summary,
             recent_turns=recent,
             original_count=len(history),
-            estimated_tokens=self._est_tokens(recent) + self._est_tokens([{"q": summary}] if summary else []),
+            estimated_tokens=self._est_tokens(recent) + self._est_tokens(
+                [{"question": "", "answer": summary}] if summary else []),
             compressed=True,
         )
         log.info(
@@ -155,9 +171,12 @@ class ShortTermMemoryManager:
 
     @staticmethod
     def _est_tokens(history: list[dict]) -> int:
-        """估算 history 的 token 数(字符数/4)。"""
-        chars = sum(len(h.get("question", "")) + len(h.get("answer", "")) for h in history)
-        return chars // CHARS_PER_TOKEN
+        """估算 history 的 token 数(CJK×1.0 + 其余×0.25, 口径见文件头注释)。"""
+        total = 0.0
+        for h in history:
+            text = h.get("question", "") + h.get("answer", "")
+            total += sum(_char_weight(ch) for ch in text)
+        return int(total)
 
 
 # ponytail: 模块级单例(非 web 场景/脚本用); web 场景经 lifespan 注入。

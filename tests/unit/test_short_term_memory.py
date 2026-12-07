@@ -103,3 +103,29 @@ def test_singleton_get_and_set():
     assert rebuilt is not injected and rebuilt.config.max_context_tokens == 2
     # 还原为未注入状态, 不影响其他用例/生产(lifespan 启动时会再次注入)
     set_short_term_manager(ShortTermMemoryManager())
+
+
+# ---------- token 估算校准(20261208: chars/4 → CJK×1.0 + 其余×0.25) ----------
+
+def test_est_tokens_cjk_aware():
+    """中文≈1字/1token(旧 chars/4 只计 0.25, 同预算放进 4 倍内容); ASCII 保持 0.25/字符。"""
+    assert ShortTermMemoryManager._est_tokens([{"question": "", "answer": "中" * 100}]) == 100
+    assert ShortTermMemoryManager._est_tokens([{"question": "", "answer": "a" * 100}]) == 25
+    # 混合: 2 CJK×1.0 + 3 ASCII×0.25 = 2.75 → int 2
+    assert ShortTermMemoryManager._est_tokens([{"question": "abc中文", "answer": ""}]) == 2
+    # CJK 标点/全角也按 1 计
+    assert ShortTermMemoryManager._est_tokens([{"question": "，。！", "answer": ""}]) == 3
+
+
+def test_compression_triggers_on_chinese_history():
+    """校准后中文历史在真实预算内触发压缩 — 旧口径(chars/4)同样内容 755字符→188 token 直通不压缩。"""
+    m = ShortTermMemoryManager(
+        MemoryConfig(max_context_tokens=200, keep_recent_turns=2), _noop_summarizer
+    )
+    hist = [{"question": "问", "answer": "答" * 150} for _ in range(5)]  # 5×151=755 CJK 字符 ≈755 token
+    r = _run(m.manage(hist))
+    assert r.compressed and len(r.recent_turns) == 2
+    # 摘要 token 计入 estimated_tokens(修复: 旧实现字典键写成"q", 摘要 token 从未被计入)
+    assert r.summary and r.estimated_tokens >= len(r.summary)
+
+
