@@ -1,3 +1,4 @@
+import { t, useLang, type MessageKey } from "@/lib/i18n"
 // 聊天界面组件 - Zustand + SSE(streamQuery) + Markdown
 // 视觉对齐全局 indigo→violet 渐变设计语言; 入场动效与 KnowledgeBase/Monitor 一致(framer-motion)
 
@@ -22,8 +23,12 @@ import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
 
+// 后端工具调用事件的固定占位 result(协议值, 不是界面文案); 中英文界面下都保持原样.
+const RUNNING_RESULT = "\u6267\u884c\u4e2d"; // backend protocol placeholder, not UI copy
+
 // 引用溯源卡片(done.citations: chunk片段预览+分数, 可跳原文PDF)
 function CitationChips({ citations }: { citations: Citation[] }) {
+  useLang();
   const [loadingId, setLoadingId] = useState<string | null>(null);
   if (!citations?.length) return null;
 
@@ -33,14 +38,14 @@ function CitationChips({ citations }: { citations: Citation[] }) {
       const { url } = await docApi.preview(c.document_id);
       window.open(url, '_blank', 'noopener');
     } catch {
-      toast.error('原文预览获取失败（文档可能已删除或无权访问）');
+      toast.error(t('chat.previewFailed'));
     }
     setLoadingId(null);
   };
 
   return (
     <div className="mt-3 space-y-1.5 border-t border-border/60 pt-2.5">
-      <div className="text-xs font-medium text-muted-foreground">引用来源 · {citations.length}</div>
+      <div className="text-xs font-medium text-muted-foreground">{t('chat.citations', { n: citations.length })}</div>
       {citations.map((c, i) => (
         <div
           key={c.chunk_id + i}
@@ -51,19 +56,19 @@ function CitationChips({ citations }: { citations: Citation[] }) {
             {typeof c.score === 'number' && c.score > 0 && (
               <span className="font-mono text-[10px] text-muted-foreground">{c.score.toFixed(3)}</span>
             )}
-            {c.page > 0 && <span className="text-[10px] text-muted-foreground">第 {c.page} 页</span>}
+            {c.page > 0 && <span className="text-[10px] text-muted-foreground">{t('chat.page', { n: c.page })}</span>}
             <button
               onClick={() => openSource(c)}
               disabled={loadingId === c.chunk_id}
               className="ml-auto flex items-center gap-1 text-[10px] text-primary transition-colors hover:underline disabled:opacity-50"
-              title="打开原文PDF预览"
+              title={t('chat.openPdf')}
             >
               {loadingId === c.chunk_id ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
               ) : (
                 <FileText className="h-3 w-3" />
               )}
-              查看原文
+              {t('chat.viewSource')}
             </button>
           </div>
           {c.preview && (
@@ -91,6 +96,7 @@ function extractText(node: any): string {
 }
 
 export function MarkdownRenderer({ content, className = '' }: MarkdownRendererProps) {
+  useLang();
   return (
     <div className={`chat-prose prose prose-sm max-w-none ${className}`}>
       <ReactMarkdown
@@ -167,12 +173,12 @@ function UserBubble({ message }: { message: ChatMessage }) {
 
 // done.source → 展示徽章文案
 const SOURCE_META: Record<string, { label: string; cls: string }> = {
-  kb_grounded: { label: '知识库回答', cls: 'bg-emerald-500/10 text-emerald-600' },
-  non_kb: { label: '直接回复', cls: 'bg-sky-500/10 text-sky-600' },
-  tool: { label: '工具回答', cls: 'bg-violet-500/10 text-violet-600' },
-  planned: { label: '多源编排', cls: 'bg-violet-500/10 text-violet-600' },
-  fallback_unverified: { label: '降级回答(未经校验)', cls: 'bg-amber-500/10 text-amber-600' },
-  refused: { label: '已拒绝', cls: 'bg-destructive/10 text-destructive' },
+  kb_grounded: { label: t('chat.kbAnswer'), cls: 'bg-emerald-500/10 text-emerald-600' },
+  non_kb: { label: t('chat.directAnswer'), cls: 'bg-sky-500/10 text-sky-600' },
+  tool: { label: t('chat.toolAnswer'), cls: 'bg-violet-500/10 text-violet-600' },
+  planned: { label: t('chat.multiSource'), cls: 'bg-violet-500/10 text-violet-600' },
+  fallback_unverified: { label: t('chat.degraded'), cls: 'bg-amber-500/10 text-amber-600' },
+  refused: { label: t('chat.refused'), cls: 'bg-destructive/10 text-destructive' },
 };
 
 // 助手消息气泡(头像 + 执行过程时间轴 + Markdown + 来源徽章 + hover复制/时间戳 + 错误态)
@@ -191,7 +197,7 @@ function AssistantBubble({ message }: { message: ChatMessage }) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch (error) {
-      console.error('复制失败:', error);
+      console.error(t('chat.copyFailed'), error);
     }
   };
 
@@ -227,16 +233,16 @@ function AssistantBubble({ message }: { message: ChatMessage }) {
               )}
               {(message.retryCount ?? 0) > 0 && (
                 <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-xs text-amber-600">
-                  自纠 {message.retryCount} 次
+                  {t('chat.selfCorrected', { n: message.retryCount ?? 0 })}
                 </span>
               )}
               {(message.citationCount ?? 0) > 0 && (
                 <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-                  引用 {message.citationCount} 处
+                  {t('chat.citationCount', { n: message.citationCount ?? 0 })}
                 </span>
               )}
               {message.grounded === false && message.source === 'fallback_unverified' && (
-                <span className="text-xs text-muted-foreground/70">答案可能不完整</span>
+                <span className="text-xs text-muted-foreground/70">{t('chat.partial')}</span>
               )}
             </div>
           )}
@@ -247,10 +253,10 @@ function AssistantBubble({ message }: { message: ChatMessage }) {
             <button
               onClick={handleCopy}
               className="flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-primary"
-              title="复制回答"
+              title={t('chat.copyAnswer')}
             >
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              {copied ? '已复制' : '复制'}
+              {copied ? t('common.copied') : t('common.copy')}
             </button>
           )}
         </div>
@@ -261,24 +267,24 @@ function AssistantBubble({ message }: { message: ChatMessage }) {
 
 // 欢迎屏建议卡片(prompt全部被演示语料覆盖; 第三张卡演示知识库答不上时的诚实降级——项目的招牌特性)
 const SUGGESTIONS = [
-  { icon: Wrench, title: '知识库问答', desc: '看CRAG检索-校验-引用全流程', prompt: 'DeepRAG用什么框架构建状态机？' },
-  { icon: BookOpen, title: '跨文档关联', desc: '多主题联合推理', prompt: '存向量的系统和编码向量的模型怎么协作？' },
-  { icon: Compass, title: '诚实降级', desc: '知识库答不上时不硬答', prompt: '2026年诺贝尔文学奖颁给了谁？' },
-];
+  { icon: Wrench, titleKey: 'chat.exKbTitle', descKey: 'chat.exKbDesc', promptKey: 'chat.exKbQuery' },
+  { icon: BookOpen, titleKey: 'chat.exCrossTitle', descKey: 'chat.exCrossDesc', promptKey: 'chat.exCrossQuery' },
+  { icon: Compass, titleKey: 'chat.exHonestTitle', descKey: 'chat.exHonestDesc', promptKey: 'chat.exHonestQuery' },
+] as const;
 
 // 对话模式(与后端QueryRequest.mode对齐): quick走工具agent / kb走检索链路 / agent智能路由
 type ChatMode = 'quick' | 'kb' | 'agent';
-const MODES: { key: ChatMode; label: string; icon: typeof Zap; tip: string; accent: string }[] = [
-  { key: 'quick', label: '快速问答', icon: Zap, accent: 'text-amber-300', tip: '直接调用工具获取实时信息（天气/计算/联网搜索等），不检索知识库' },
-  { key: 'kb', label: '知识库', icon: Library, accent: 'text-indigo-300', tip: '先检索知识库证据再生成回答，含证据评估、引用校验与自动纠错' },
-  { key: 'agent', label: '智能体', icon: Sparkles, accent: 'text-violet-300', tip: '自动判断复杂度：简单问题走工具，复杂问题规划多步并组合多源信息' },
+const MODES: { key: ChatMode; labelKey: MessageKey; icon: typeof Zap; tipKey: MessageKey; accent: string }[] = [
+  { key: 'quick', labelKey: 'chat.modeFast', icon: Zap, accent: 'text-amber-300', tipKey: 'chat.modeFastDesc' },
+  { key: 'kb', labelKey: 'common.kb', icon: Library, accent: 'text-indigo-300', tipKey: 'chat.modeKbDesc' },
+  { key: 'agent', labelKey: 'chat.modeAgent', icon: Sparkles, accent: 'text-violet-300', tipKey: 'chat.modeAgentDesc' },
 ];
 
 // thought事件 → 追加型TraceItem(不含id/ts, 由appendTrace生成) | {patch:true}工具完成回填 | null忽略
 function thoughtToTrace(t: import('@/api/chat').ThoughtEvent): Omit<TraceItem, 'id' | 'ts'> | { patch: true } | null {
   if (t.tag === 'tool_call') {
     // 发起事件(后端固定result="(执行中)"); 其余为完成事件→回填(call_id配对, 同名兜底)
-    if (t.result === '(执行中)') {
+    if (t.result === RUNNING_RESULT) {
       return { kind: 'tool', name: t.name, args: t.args, result: t.result, callId: t.call_id ?? undefined };
     }
     return { patch: true };
@@ -297,6 +303,7 @@ function thoughtToTrace(t: import('@/api/chat').ThoughtEvent): Omit<TraceItem, '
 
 // 主聊天界面组件
 export function ChatInterface() {
+  useLang();
   const {
     messages,
     currentInput,
@@ -455,7 +462,7 @@ export function ChatInterface() {
         const partial = useChatStore.getState().messages.find((m) => m.id === assistantId);
         updateMessage(assistantId, {
           isStreaming: false,
-          ...(partial && !partial.content ? { error: '已停止生成' } : {}),
+          ...(partial && !partial.content ? { error: t('chat.stopped') } : {}),
         });
         return;
       }
@@ -465,7 +472,7 @@ export function ChatInterface() {
         useAuthStore.getState().logout();
         return;
       }
-      const msg = raw ? '请求失败,请稍后重试' : '网络请求失败';
+      const msg = raw ? t('chat.requestFailed') : t('chat.networkFailed');
       updateMessage(assistantId, { error: msg, isStreaming: false });
       setError(msg);
     } finally {
@@ -504,8 +511,8 @@ export function ChatInterface() {
             <Sparkles className="h-5 w-5 text-white" />
           </div>
           <div>
-            <h1 className="text-lg font-semibold leading-tight text-foreground">DeepRAG 智能助手</h1>
-            <p className="text-xs text-muted-foreground">检索知识库 · 解答问题 · 提供分析</p>
+            <h1 className="text-lg font-semibold leading-tight text-foreground">{t('chat.title')}</h1>
+            <p className="text-xs text-muted-foreground">{t('chat.subtitle')}</p>
           </div>
           {error && (
             <div className="flex items-center gap-2 text-sm text-destructive">
@@ -517,7 +524,7 @@ export function ChatInterface() {
 
         <Button variant="outline" size="sm" onClick={handleNewChat}>
           <Plus className="h-4 w-4" />
-          新对话
+          {t('sidebar.newChat')}
         </Button>
       </div>
 
@@ -546,7 +553,7 @@ export function ChatInterface() {
                   transition={{ delay: 0.05, duration: 0.3 }}
                   className="mb-2 bg-gradient-to-r from-indigo-600 to-violet-600 bg-clip-text text-2xl font-bold text-transparent"
                 >
-                  欢迎使用 DeepRAG 智能助手
+                  {t('chat.welcomeTitle')}
                 </motion.h2>
                 <motion.p
                   initial={{ opacity: 0, y: 8 }}
@@ -554,12 +561,12 @@ export function ChatInterface() {
                   transition={{ delay: 0.1, duration: 0.3 }}
                   className="mb-8 text-muted-foreground"
                 >
-                  我是您的AI助手，可以帮您检索知识库、解答问题、提供分析
+                  {t('chat.welcomeBody')}
                 </motion.p>
                 <div className="grid w-full max-w-2xl grid-cols-1 gap-4 md:grid-cols-3">
                   {SUGGESTIONS.map((s, i) => (
                     <motion.button
-                      key={s.title}
+                      key={s.titleKey}
                       initial={{ opacity: 0, y: 8 }}
                       animate={{ opacity: 1, y: 0 }}
                       transition={{ delay: 0.15 + i * 0.06, duration: 0.3 }}
@@ -567,16 +574,16 @@ export function ChatInterface() {
                         // 一键演示: 切kb模式(持久化)并直接发送, 不经输入框
                         setMode('kb');
                         localStorage.setItem('chat-mode', 'kb');
-                        handleSendMessage({ text: s.prompt, mode: 'kb' });
+                        handleSendMessage({ text: t(s.promptKey), mode: 'kb' });
                       }}
                       className="group overflow-hidden rounded-lg border border-border bg-card p-4 text-left transition-all hover:-translate-y-1 hover:border-primary/40 hover:shadow-lg"
                     >
                       <div className="-mx-4 -mt-4 mb-4 h-1 rounded-t-lg bg-gradient-to-r from-indigo-500 to-violet-500 opacity-50 transition-opacity group-hover:opacity-100" />
                       <div className="mb-1 flex items-center gap-2">
                         <s.icon className="h-4 w-4 text-primary" />
-                        <span className="text-sm font-medium text-foreground">{s.title}</span>
+                        <span className="text-sm font-medium text-foreground">{t(s.titleKey)}</span>
                       </div>
-                      <div className="text-xs text-muted-foreground">{s.desc}</div>
+                      <div className="text-xs text-muted-foreground">{t(s.descKey)}</div>
                     </motion.button>
                   ))}
                 </div>
@@ -633,7 +640,7 @@ export function ChatInterface() {
                     )}
                   >
                     <m.icon className="h-3.5 w-3.5" />
-                    {m.label}
+                    {t(m.labelKey)}
                   </button>
                   {/* 悬浮简介卡片: 标题行(图标+模式名+当前态) + 描述; scale+fade出场 */}
                   <span
@@ -642,14 +649,14 @@ export function ChatInterface() {
                   >
                     <span className="mb-1.5 flex items-center gap-1.5">
                       <m.icon className={cn('h-3.5 w-3.5', m.accent)} />
-                      <span className="text-xs font-semibold text-background">{m.label}</span>
+                      <span className="text-xs font-semibold text-background">{t(m.labelKey)}</span>
                       {mode === m.key && (
                         <span className="ml-auto rounded-full bg-primary/25 px-1.5 py-0.5 text-[10px] font-medium text-indigo-200">
-                          当前模式
+                          {t('chat.currentMode')}
                         </span>
                       )}
                     </span>
-                    <span className="block text-[11px] leading-relaxed text-background/75">{m.tip}</span>
+                    <span className="block text-[11px] leading-relaxed text-background/75">{t(m.tipKey)}</span>
                     <span className="absolute left-1/2 top-full -mt-1.5 h-2.5 w-2.5 -translate-x-1/2 rotate-45 border-b border-r border-white/10 bg-foreground/95" />
                   </span>
                 </div>
@@ -660,12 +667,12 @@ export function ChatInterface() {
                   <button
                     onClick={() => setKbOpen((v) => !v)}
                     className="flex items-center gap-1.5 rounded-full border border-border/70 px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
-                    title="限定检索的知识库范围"
+                    title={t('chat.scope')}
                   >
                     <Library className="h-3.5 w-3.5 text-indigo-500" />
                     {selectedKbIds.length === 0
-                      ? `全部知识库 (${kbList.length})`
-                      : `已选 ${selectedKbIds.length} 个知识库`}
+                      ? t('chat.allKb', { n: kbList.length })
+                      : t('chat.selectedKb', { n: selectedKbIds.length })}
                     <ChevronDown className={cn('h-3 w-3 transition-transform', kbOpen && 'rotate-180')} />
                   </button>
                   {kbOpen && (
@@ -673,10 +680,10 @@ export function ChatInterface() {
                       <div className="fixed inset-0 z-10" onClick={() => setKbOpen(false)} />
                       <div className="absolute bottom-full left-0 z-20 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-card p-2 shadow-xl">
                         <div className="px-2 pb-1.5 pt-1 text-[10px] text-muted-foreground">
-                          勾选限定检索范围，不选则检索全部可见知识库
+                          {t('chat.scopeHint')}
                         </div>
                         {kbList.length === 0 ? (
-                          <div className="px-2 py-3 text-center text-xs text-muted-foreground">暂无可见知识库</div>
+                          <div className="px-2 py-3 text-center text-xs text-muted-foreground">{t('chat.noKb')}</div>
                         ) : (
                           <div className="max-h-56 space-y-0.5 overflow-y-auto">
                             {kbList.map((kb) => {
@@ -696,7 +703,9 @@ export function ChatInterface() {
                                     {checked && <Check className="h-2.5 w-2.5 text-white" />}
                                   </span>
                                   <span className="min-w-0 flex-1 truncate text-xs text-foreground/85">{kb.name}</span>
-                                  <span className="shrink-0 text-[10px] text-muted-foreground">{kb.doc_count} 文档</span>
+                                  <span className="shrink-0 text-[10px] text-muted-foreground">
+                                    {t('chat.docCount', { n: kb.doc_count })}
+                                  </span>
                                 </button>
                               );
                             })}
@@ -707,7 +716,7 @@ export function ChatInterface() {
                             onClick={clearKbSelection}
                             className="mt-1 w-full rounded-lg px-2 py-1.5 text-center text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                           >
-                            清空选择（检索全部）
+                            {t('chat.clearSelection')}
                           </button>
                         )}
                       </div>
@@ -722,7 +731,7 @@ export function ChatInterface() {
                 value={currentInput}
                 onChange={(e) => setCurrentInput(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder={isStreaming ? '生成中… 可点击右侧按钮停止' : '输入您的问题...'}
+                placeholder={isStreaming ? t('chat.generatingHint') : t('chat.inputPlaceholder')}
                 className="max-h-[200px] min-h-[44px] flex-1 resize-none bg-transparent p-2 text-sm placeholder:text-muted-foreground/70 focus:outline-none"
                 rows={1}
               />
@@ -733,7 +742,7 @@ export function ChatInterface() {
                   variant="outline"
                   size="icon"
                   className="h-11 w-11 shrink-0 rounded-xl border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                  title="停止生成"
+                  title={t('chat.stop')}
                 >
                   <Square className="h-4 w-4 fill-current" />
                 </Button>
@@ -744,7 +753,7 @@ export function ChatInterface() {
                   variant="gradient"
                   size="icon"
                   className="h-11 w-11 shrink-0 rounded-xl"
-                  title="发送"
+                  title={t('chat.send')}
                 >
                   <Send className="h-5 w-5" />
                 </Button>
@@ -753,7 +762,7 @@ export function ChatInterface() {
 
             {/* 提示文本 */}
             <p className="mt-2 text-center text-xs text-muted-foreground/70">
-              Enter 发送 · Shift+Enter 换行 · 执行过程实时展示于回答上方
+              {t('chat.inputHint')}
             </p>
           </div>
         </div>

@@ -1,3 +1,4 @@
+import { t } from "@/lib/i18n"
 // shadcn模式 Dialog — 基于@radix-ui/react-dialog(已装未用), 样式对齐项目border/card设计语言
 // 替代各页手写的fixed遮罩弹窗(获得Esc关闭/焦点管理/Portal)
 
@@ -43,7 +44,7 @@ const DialogContent = React.forwardRef<
       {!hideClose && (
         <DialogPrimitive.Close className="absolute right-4 top-4 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none">
           <X className="h-4 w-4" />
-          <span className="sr-only">关闭</span>
+          <span className="sr-only">{t('common.close')}</span>
         </DialogPrimitive.Close>
       )}
     </DialogPrimitive.Content>

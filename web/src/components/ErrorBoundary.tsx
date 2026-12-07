@@ -1,3 +1,4 @@
+import { t } from "@/lib/i18n"
 // 全局错误边界 - 渲染异常白屏兜底(提供重试与回聊天页)
 // main.tsx 中包裹 Router; 捕获子树渲染错误, 不拦截事件回调(异步错误由调用方处理)
 
@@ -20,7 +21,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: { componentStack?: string }) {
-    console.error('渲染异常:', error, info.componentStack);
+    console.error(t('error.renderFailed'), error, info.componentStack);
   }
 
   render() {
@@ -31,9 +32,9 @@ export class ErrorBoundary extends Component<Props, State> {
             <Bot className="h-7 w-7 text-destructive" />
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-foreground">页面出了点问题</h1>
+            <h1 className="text-lg font-semibold text-foreground">{t('error.title')}</h1>
             <p className="mt-1 max-w-md text-sm text-muted-foreground">
-              渲染发生异常：{this.state.error.message || '未知错误'}
+              {t('error.body', { message: this.state.error.message || t('error.unknown') })}
             </p>
           </div>
           <div className="flex gap-2">
@@ -41,13 +42,13 @@ export class ErrorBoundary extends Component<Props, State> {
               onClick={() => this.setState({ error: null })}
               className="flex items-center gap-1.5 rounded-lg bg-gradient-to-br from-indigo-500 to-violet-500 px-4 py-2 text-sm font-medium text-white shadow-md"
             >
-              <RefreshCw className="h-3.5 w-3.5" /> 重试
+              <RefreshCw className="h-3.5 w-3.5" /> {t('error.retry')}
             </button>
             <button
               onClick={() => { window.location.href = '/chat'; }}
               className="flex items-center gap-1.5 rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground"
             >
-              <MessageSquare className="h-3.5 w-3.5" /> 回到对话
+              <MessageSquare className="h-3.5 w-3.5" /> {t('error.backToChat')}
             </button>
           </div>
         </div>

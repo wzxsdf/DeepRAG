@@ -1,10 +1,11 @@
+import { getLang, setLang, t, useLang } from "@/lib/i18n"
 // 全局布局 - 桌面常驻侧栏(nav+历史会话) / 移动端抽屉+顶栏(h-dvh防地址栏遮挡)
 // 导航: 对话/知识库/记忆/监控; 会话列表全局可见, 点击跳/chat回填; 底部「MCP 接入」面板(20261206)
 
 import { NavLink, Outlet, useLocation } from "react-router-dom"
 import { useEffect, useState } from "react"
 import { motion, AnimatePresence } from "framer-motion"
-import { MessageSquare, FolderOpen, Activity, LogOut, Sparkles, Brain, Menu, Plug } from "lucide-react"
+import { MessageSquare, FolderOpen, Activity, LogOut, Sparkles, Brain, Menu, Plug, Languages } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useAuthStore } from "@/store/authStore"
 import { useChatStore } from "@/store/chatStore"
@@ -13,13 +14,14 @@ import { McpDialog } from "@/components/McpDialog"
 import { cn } from "@/lib/utils"
 
 const nav = [
-  { to: "/chat", label: "对话", icon: MessageSquare },
-  { to: "/kb", label: "知识库", icon: FolderOpen },
-  { to: "/memory", label: "记忆", icon: Brain },
-  { to: "/monitor", label: "监控", icon: Activity },
-]
+  { to: "/chat", labelKey: "nav.chat", icon: MessageSquare },
+  { to: "/kb", labelKey: "common.kb", icon: FolderOpen },
+  { to: "/memory", labelKey: "nav.memory", icon: Brain },
+  { to: "/monitor", labelKey: "nav.monitor", icon: Activity },
+] as const
 
 export function RootLayout() {
+  useLang()
   const user = useAuthStore((s) => s.user)
   const logout = useAuthStore((s) => s.logout)
   const loadSessions = useChatStore((s) => s.loadSessions)
@@ -71,7 +73,7 @@ export function RootLayout() {
                 )
               }
             >
-              <n.icon className="h-4 w-4" /> {n.label}
+              <n.icon className="h-4 w-4" /> {t(n.labelKey)}
             </NavLink>
           ))}
         </nav>
@@ -88,7 +90,16 @@ export function RootLayout() {
               setMcpOpen(true)
             }}
           >
-            <Plug className="h-4 w-4" /> MCP 接入
+            <Plug className="h-4 w-4" /> {t('mcp.title')}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="w-full justify-start text-muted-foreground"
+            onClick={() => setLang(getLang() === "zh" ? "en" : "zh")}
+          >
+            <Languages className="h-4 w-4" />{" "}
+            {t(getLang() === "zh" ? "i18n.switchEnglish" : "i18n.switchChinese")}
           </Button>
           <Button
             variant="ghost"
@@ -99,7 +110,7 @@ export function RootLayout() {
               window.location.href = "/login"
             }}
           >
-            <LogOut className="h-4 w-4" /> 退出登录
+            <LogOut className="h-4 w-4" /> {t('nav.signOut')}
           </Button>
         </div>
       </aside>
@@ -110,7 +121,7 @@ export function RootLayout() {
           <button
             onClick={() => setDrawerOpen(true)}
             className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            title="打开菜单"
+            title={t('nav.openMenu')}
           >
             <Menu className="h-5 w-5" />
           </button>
