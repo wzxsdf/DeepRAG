@@ -4,6 +4,28 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **plan 模式的流式综合从未生效过**：综合阶段调 `_stream_answer(...)` 少传了 `llm` 参数（该参数无默认值），每次必然 `TypeError` 被 `except` 吞掉后走非流式 `chat` 兜底——plan 模式的打字机效果从未工作过，且每次多付一次全量等待。修复为缺省解析默认单例（plan_agent 单测覆盖率 3%，此前从未暴露）
+- **chat_json 的"结构化输出最佳方案"从未生效过**：`_create_pydantic_model` 用 pydantic v1 的 `__config__=type(...)` 写法，pydantic 2 下 `create_model` 直接 `TypeError` 被吞——所有带 schema 的调用都静默走 `json_object` 兜底。改为 `ConfigDict(extra="allow")`。现无生产调用方传 schema（零爆炸半径），但文档声称的路径首次真正可用
+- **短期记忆 token 估算对中文低估 4 倍**：`chars/4` 口径下中文按 0.25 token/字计，`max_context_tokens=2000` 实际放进约 8k 字符，压缩触发线几乎不打（长对话 context 持续膨胀）。改为 CJK 字符×1.0（偏保守，出错方向是"提前压缩"）+ 其余×0.25。**行为变化**：纯中文长对话的治理窗口实质变小——golden v5 多轮口径是在旧估算下测得 judge 0.950，建议重跑对照确认无回退
+- **摘要 token 从未被计入**：`estimated_tokens` 计算里字典键写成 `"q"`（应为 `question`/`answer`），摘要的 token 恒为 0
+- **MySQL 抖动会打断已生成的回答**：`/query` 与 `/query/stream` 的会话持久化无兜底，存储失败会以 500 / SSE 中断收场（流式场景 token 已推完却收不到 done 事件，前端挂起）。改为记 warning 后照常返回
+
+### Changed
+
+- **`chat_json` 方案探测缓存**（按 purpose 记忆首次成功的方案）：旧实现每次调用按 structured→json_object→plain 串行探测，每层失败都是一次新 API 调用（端点不支持时最坏 3×3=9 次端点往返）；grader/verifier/plan 每问都走 `chat_json`，逐次重复探测纯属浪费。缓存以"API 调用成功"为准，端点行为变化时失败回落其余方案并重缓存
+- **kb 工具片段截断 150→600 字符**（`SNIPPET_MAX_CHARS`，kb_search 工具与 plan_agent kb 步骤共用，截断加省略号标注）——150 字符常把中文陈述拦腰截断，ReAct/plan 拿到半句话只能靠常识补全（P0_VERIFICATION 遗留待办清偿）
+- **证据注入加总预算**（`EVIDENCE_TOTAL_MAX_CHARS=8000`）：旧实现 5 条证据全文无上限，长文档场景（LongBench smoke 实测单文档 294 块）单问 prompt 可膨胀到数万字符；超预算证据降为占位符但 `[n]` 编号保留，引用校验不受影响；golden 短文档语料不触发
+- **plan 步骤并行执行**：planner 产出的步骤相互独立，原逐步串行 await（延迟=求和），改 `asyncio.gather`（延迟=最慢一步），结果按计划顺序回填
+- **middleware 清理**：删除从未挂载的 `StreamingLogMiddleware`（死代码，且 `_events` 列表若挂载会无限增长）；`ToolAuditMiddleware` 去掉进程级累计计数器——实例挂在全局单例 agent 上，日志里的 `call_count` 是跨请求累计值，语义误导
+
+### 验证口径（诚实声明）
+
+- 单测 218 passed（+15：harness 修复回归 7 / chat_json 方案缓存 5 / token 估算校准 2）；ruff 项目全规则全过
+- **未跑 golden 对照**：kb 片段截断、token 估算校准（多轮治理窗口变小）、plan 并行三项都改了运行时行为——改动前后 `deeprag eval run` 对照待跑；其中 token 校准一项建议必跑（v5 多轮 judge 0.950 的测量口径变了）
+- 修复合计经离线假对象单测验证行为正确性；延迟收益（方案缓存、并行）的量化未实测
+
 ## [0.4.0] - 2026-12-07
 
 `deeprag` 命令行统一入口 + LongBench 公开长文档基准跑批器 + lint 口径对齐。
