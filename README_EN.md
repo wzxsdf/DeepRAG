@@ -144,6 +144,7 @@ One entry point once the package is installed (no extra dependencies; `deeprag -
 | `deeprag bench longbench …` | LongBench public long-document benchmark (see below) |
 | `deeprag bench score --workspace <dir>` | re-score / re-render a finished LongBench workspace (no model calls) |
 | `deeprag mcp-check -- <launch command>` | end-to-end MCP stdio self-check |
+| `deeprag doctor [--no-call]` | deployment health check (config / MySQL tables and columns / Qdrant version and dimension / object storage / model endpoints) without printing secrets; `--no-call` checks configuration only |
 
 > The old entry points under `scripts/` (`init_mysql.py` / `run_w2_eval.py` / `aggregate_baseline.py` / `calibrate_rerank.py` / `test_mcp_stdio.py`) are kept with unchanged arguments; they forward to the sub-commands above.
 
