@@ -7,9 +7,9 @@
 ```bash
 git clone https://github.com/wzxsdf/DeepRAG && cd DeepRAG
 docker compose up -d                    # MySQL / Redis / Qdrant
-python scripts/init_mysql.py            # 建表
 pip install -e . && (cd web && npm install)
 cp .env.example .env                    # 填 LLM/embedding/JWT_SECRET; OSS 可留空(local后端)
+deeprag init-db                         # 建表(幂等; 等价 python scripts/init_mysql.py)
 bash start.sh                           # 后端:8000 + 前端:5173
 ```
 
@@ -25,11 +25,12 @@ cd web && npm run build                 # 涉及前端时
 
 ## 项目纪律 / Project conventions
 
-1. **评测当一等公民**：改了检索/生成链路的行为，请跑 `scripts/run_w2_eval.py` 出改动前后对照（judge 为独立异模型口径），把数字写进 PR。**负面结果也照收**——`docs/trials/` 里一半的价值在被证伪的结论上。
+1. **评测当一等公民**：改了检索/生成链路的行为，请跑 `deeprag eval run` 出改动前后对照（judge 为独立异模型口径），把数字写进 PR。**负面结果也照收**——`docs/trials/` 里一半的价值在被证伪的结论上。
 2. **诚实报告**：指标波动报区间不报单点；没验证过的开关默认关断（见 memory 系列开关）；不确定就写进 PR 模板的"诚实注记"。
 3. **配置集中**：新配置进 `src/core/config.py` 的 Settings，不散落 `os.getenv`。
 4. **仓库层手写 SQL**：数据访问走 `src/storage/repositories.py`，不引 ORM。
 5. **提交信息**：conventional commits + 中文详述（参考 `git log` 既有风格），一个逻辑变更一个提交。
+6. **可复用的操作做成 `deeprag` 子命令**：放 `src/cli/`，零新增依赖、子命令内惰性 import（保持 `deeprag --help` 秒开），逻辑写成可离线单测的函数；一次性的联调脚本才放 `scripts/`。
 
 ## Issue / PR 流程
 

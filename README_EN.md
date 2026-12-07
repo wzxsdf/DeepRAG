@@ -66,7 +66,7 @@ flowchart TB
 | +CRAG (independent judge answer_correct) | 0.885 ~ 0.903 across windows | | |
 | honest-refusal rate on unanswerable negatives | **10/10** | | |
 
-> Honest caveat: numbers are from the project's own golden v3 set, not a public academic benchmark. All trials are archived under `docs/trials/` with mean±std baselines.
+> Honest caveat: numbers are from the project's own golden v3 set, not a public academic benchmark. All trials are archived under `docs/trials/` with mean±std baselines. A public-benchmark track is in place — `deeprag bench longbench` runs DeepRAG on 12 LongBench document-QA / summarization datasets with the official metrics — but the full run has not been produced yet, so there are no comparable numbers to show for it.
 
 ## Quick Start
 
@@ -86,10 +86,10 @@ Open **http://localhost:5173** and register. Defaults: `STORAGE_BACKEND=local` (
 
 ```bash
 docker compose up -d          # MySQL / Redis / Qdrant (ports mapped to host)
-python scripts/init_mysql.py  # schema
 pip install -e .              # backend
 cd web && npm install && cd .. # frontend
 cp .env.example .env          # JWT_SECRET is REQUIRED (startup fails without it)
+deeprag init-db               # schema, idempotent (same as: python scripts/init_mysql.py)
 bash start.sh                 # one command: API :8000 + web :5173 (or run separately)
 ```
 
@@ -124,11 +124,48 @@ uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v0.3.1"   
 - **Three tools**: `kb_list` / `kb_search` (hybrid retrieval + cross-encoder rerank, no LLM call, ~1–2s) / `kb_ask` (full CRAG answer with citations and a `kb_grounded` verification flag — honest degradation is reported via `source`; usually 8–30s)
 - **Same security scope as the web app**: the token only reaches "public + your own private KBs" and **cannot call the REST API**; structured auth errors otherwise
 - **Config resolution**: reads `.env` from the launch directory by default. Launching from anywhere else (Claude Code usually runs in your own workspace) requires `DEEPRAG_ENV_FILE=/abs/path/to/DeepRAG/.env`; relative paths inside that file resolve against its directory
-- **Self-check**: `python scripts/test_mcp_stdio.py -- <launch command>` exercises all three tools and prints the cause (plus known-fix hints and the server log tail) on failure
+- **Self-check**: `deeprag mcp-check -- <launch command>` exercises all three tools and prints the cause (plus known-fix hints and the server log tail) on failure (`python scripts/test_mcp_stdio.py -- …` is the same thing)
 
 > ⚠️ Fixed in v0.3.1, undocumented in v0.3.0: (1) **do not run the MCP server on the host against a Docker full-stack deployment** — document objects live in a container volume, so a host process silently loses parent-chunk context (answers still come back, just worse; `parent_chars: 0` in `kb_search` is the symptom); (2) upgrading from v0.3.0 needs `docker compose -f docker-compose.full.yml up -d --build` — old images have no `deeprag-mcp`.
 >
 > 📝 If it won't connect, run the self-check first. For how each of these bugs was tracked down: [MCP integration war story — seven bugs, with diagnosis and fixes](docs/articles/mcp-integration-war-story.en.md)（[中文](docs/articles/mcp-integration-war-story.md)）.
+
+## CLI (`deeprag`)
+
+One entry point once the package is installed (no extra dependencies; `deeprag --help` is instant — heavy imports load only when a sub-command runs). It also ships in the Docker image: `docker compose -f docker-compose.full.yml exec api deeprag <command>`.
+
+| Command | What it does |
+|---|---|
+| `deeprag init-db` | Create the MySQL schema, idempotent (tables + missing columns/indexes on existing tables + runtime DDL) |
+| `deeprag seed` | Seed the 48 demo documents into the default KB (skipped if the KB is not empty) |
+| `deeprag eval run [--only all\|retrieval\|crag] [--resumable] [--max-q N]` | golden ablation trial, report written to `docs/trials/` |
+| `deeprag eval aggregate [--v2] [trial_id …]` | aggregate trial CSVs into the mean±std baseline table |
+| `deeprag eval calibrate-rerank [--pos-n N]` | rerank-score threshold calibration — **required after changing the rerank model** |
+| `deeprag bench longbench …` | LongBench public long-document benchmark (see below) |
+| `deeprag bench score --workspace <dir>` | re-score / re-render a finished LongBench workspace (no model calls) |
+| `deeprag mcp-check -- <launch command>` | end-to-end MCP stdio self-check |
+
+> The old entry points under `scripts/` (`init_mysql.py` / `run_w2_eval.py` / `aggregate_baseline.py` / `calibrate_rerank.py` / `test_mcp_stdio.py`) are kept with unchanged arguments; they forward to the sub-commands above.
+
+### Public benchmark: LongBench (harness ready, full results pending)
+
+The self-built golden set measures "before vs. after" but cannot be compared with anyone else's numbers. `deeprag bench longbench` wires 12 document-QA / summarization datasets of [LongBench (v1)](https://github.com/THUDM/LongBench) into the same production pipeline:
+
+- **Protocol**: each question's document is ingested the production way (paragraph blocks → parent/child chunking → hybrid retrieval + rerank); the question uses the official prompt with the inline-context part removed; answers are scored with the **official metrics** (F1 / ROUGE-L, max over reference answers); predictions lose their `[n]` citation markers and are truncated to the official `max_gen`
+- **What it compares to**: the *retrieval* setting of the LongBench paper (retriever + generator), not the long-context full-text setting
+- **Isolation**: loopback Qdrant only by default (remote needs an explicit `--allow-remote-qdrant`), web search disabled (answers must come from the document); re-running with the same workspace resumes; questions that hit a transient endpoint error (5xx) or the per-question timeout are retried automatically at the end (`--retry-rounds`, default 2)
+- **Report**: per dataset and per document-length bucket (0-4k / 4-8k / 8k+), with token usage, a cost estimate (`--price-in/--price-out`) and an "answer string present in the retrieved evidence" diagnostic
+
+```bash
+pip install -e ".[bench]"            # ROUGE-L dependency (the same rouge implementation the official eval uses)
+deeprag bench longbench --list       # supported datasets
+# Data: data.zip (114 MB) from huggingface.co/datasets/THUDM/LongBench → data/<dataset>.jsonl (hf-mirror.com works in mainland China)
+docker run -d --name deeprag-bench-qdrant -p 127.0.0.1:16333:6333 qdrant/qdrant:v1.15.5
+deeprag bench longbench --data <path>/data --plan --per-dataset 15        # sampling plan only, no API calls
+deeprag bench longbench --data <path>/data --per-dataset 15 \
+    --qdrant-host 127.0.0.1 --qdrant-port 16333 --price-in 2 --price-out 8  # small pilot run
+deeprag bench score --workspace data/bench/longbench/<dir>                 # re-score / re-render the report only, no model calls
+```
 
 ## Screenshots
 
@@ -153,9 +190,10 @@ curl -X POST http://localhost:8000/api/v1/query \
 - [x] Security hardening (server-side retrieval scoping + JWT fail-fast + auth rate limiting)
 - [x] **Deployment** (20261204): app-level Dockerfile + full-stack compose one-command up; local disk object storage backend (no OSS required); demo corpus seeded on first start (`SEED_DEMO=true`)
 - [x] **MCP server** (20261206): `kb_list` / `kb_search` / `kb_ask`, plug-and-play with Claude Code / Cursor; v0.3.1 completes the setup experience (long-lived access token + panel, in-container MCP, `DEEPRAG_ENV_FILE`, stdio self-check script)
+- [x] **`deeprag` CLI** (20261207): schema init / demo seed / golden eval / MCP self-check as sub-commands; plus a LongBench public-benchmark runner (official protocol, isolated, resumable)
 - [ ] Reranker-side optimization: the remaining colloquial-question gap is localized to cross-encoder scoring (docs retrieved but scored <0.30) → local reranker / per-question threshold calibration
 - [ ] Long-term memory A/B re-evaluation (code retained, off by default)
-- [ ] English UI (i18n) + comparable numbers on a public long-document benchmark
+- [ ] English UI (i18n); full LongBench run with comparable numbers in this README (harness ready)
 
 ## Docs
 

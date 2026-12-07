@@ -2,6 +2,26 @@
 
 本文件记录各版本值得注意的变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。每个版本的完整说明见 [Releases](https://github.com/wzxsdf/DeepRAG/releases)。
 
+## [Unreleased]
+
+### Added
+
+- **`deeprag` 命令行**：`init-db` / `seed` / `eval run|aggregate|calibrate-rerank` / `bench longbench|score` / `mcp-check`。零新增依赖（argparse），子命令惰性加载（`deeprag --help` 不碰 langgraph 等重依赖），镜像内同样可用。`scripts/` 下的旧入口全部保留并转调对应子命令，参数不变
+- **LongBench 公开长文档基准跑批器**（`deeprag bench longbench`，需 `pip install -e ".[bench]"`）：12 个文档问答/摘要数据集，每题文档走生产入库链路，官方提示词与官方指标（F1 / ROUGE-L，多参考答案取 max）；按数据集与文档长度分桶出报告，带 token 用量与费用估算；默认只连本机 Qdrant、禁用联网搜索，同一工作目录重跑即续跑；端点偶发 5xx / 超时的题在收尾时自动重试（`--retry-rounds`，默认 2 轮）
+
+### Fixed
+
+- **建表脚本的 SQL 切分**：原 `scripts/init_mysql.py` 按裸分号切分，schema 注释里的分号会把紧随其后的 `CREATE TABLE conversation_messages` 切成语法错误——此前没暴露，是因为 API 启动时的运行时 DDL 会兜底建表。现在跳过注释、保留引号内的分号，并先探测再建表/索引（重复执行不再依赖解析报错文本）
+- golden 评测分块续跑未完成时，命令返回非零退出码，便于脚本循环续跑（旧脚本恒为 0）
+
+### 验证口径（诚实声明）
+
+- 单测 195 passed；ruff（CI 口径 + 项目全规则对新增文件）全过
+- LongBench **180 题抽样试跑**（12 数据集 × 15，Windows + SiliconFlow `DeepSeek-V4.1-Flash`）：宏平均 29.65、0 出错（主轮 6 题超时被自动重试全部救回）、LLM 费用 ¥5.61，外推全量 2,350 题约 ¥74（02:00–08:00 半价时段约 ¥37）；**抽样数字只用于估成本与排查流程，不作为对外数字**，全量结果待产出后再更新 README 的基准注记
+- 试跑抓到并修掉三个问题：① **用量计量虚高数十倍**——DeepSeek 风格流式端点逐 chunk 回报*累计* usage，LangChain 逐块求和（实测单题 5.1M 输入）；改为在 chat model 类上取末块/响应的 usage，并用回调计数对账；② **"禁用联网搜索"只摘环境变量不够**——`get_settings()` 会把 `.env` 的 key 补回来而 `web_search` 调用时才读它（首轮抽样仍发生 37 次联网搜索 → 该轮作废）；现在从工具表摘除并把函数换桩，收尾日志哨兵复核；③ `deeprag init-db` 在**真实 MySQL 8.0** 上验证三种情况（全新建库 / 幂等重跑 / 存量库补列补索引）
+- 用量计量探头挂在 langchain-openai 的 `_astream` / `_create_chat_result` 私有入口上，上游重构会失效——失效时报告标注"用量偏低"，不会静默虚高
+- **未覆盖**：macOS / Linux 宿主机（本机 Windows）；LongBench 得分同时受 LLM / embedding / rerank 影响，只代表试跑写明的模型组合
+
 ## [0.3.1] - 2026-12-06
 
 MCP 接入可用性补完。v0.3.0 发布的 MCP server 在开发机上可用，但在干净环境和推荐部署方式下有一串缺口——本版逐一修复，并把每个修复都做了端到端实测。

@@ -164,7 +164,7 @@ class Settings(BaseSettings):
     # --- rerank模型(20261127, P0精排优化A/B) ---
     # SiliconFlow同端点可换: BAAI/bge-reranker-v2-m3(现役) / Qwen/Qwen3-Reranker-0.6B|4B|8B /
     # Pro/BAAI/bge-reranker-v2-m3(独享档, 漂移稳定性待查)。分数分布随模型变 — 换模型必须
-    # 重标定 retrieval_min_score 与 rerank_selfheal_min(标定脚本: scripts/calibrate_rerank.py)。
+    # 重标定 retrieval_min_score 与 rerank_selfheal_min(标定命令: deeprag eval calibrate-rerank)。
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
     # 自愈重试触发线(原硬编码0.30, 与bge-v2-m3分数分布标定; 换模型后随retrieval_min_score一起重标)
     rerank_selfheal_min: float = 0.30

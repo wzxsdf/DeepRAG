@@ -17,7 +17,7 @@
 - [ ] `python -m pytest tests -q` 通过
 - [ ] `ruff check --select E9,F src apps` 干净
 - [ ] 涉及前端: `cd web && npm run build` 通过
-- [ ] 涉及检索/生成行为变更: 附 golden 消融对照(`scripts/run_w2_eval.py`, 改动前后各一轮, 以 ±std 判断)
+- [ ] 涉及检索/生成行为变更: 附 golden 消融对照(`deeprag eval run`, 改动前后各一轮, 以 ±std 判断)
 
 ## 诚实注记 / Honest notes
 

@@ -128,15 +128,15 @@ docker compose -f docker-compose.full.yml up -d
 # 1. 起依赖服务 (MySQL / Redis / Qdrant, 端口已映射到宿主机)
 docker compose up -d
 
-# 2. 初始化MySQL表
-python scripts/init_mysql.py
-
-# 3. 安装依赖 (后端 + 前端)
+# 2. 安装依赖 (后端 + 前端)
 pip install -e .
 cd web && npm install && cd ..
 
-# 4. 配置 .env (JWT_SECRET 必填, 未配置API拒绝启动)
+# 3. 配置 .env (JWT_SECRET 必填, 未配置API拒绝启动)
 copy .env.example .env        # Linux/macOS: cp .env.example .env
+
+# 4. 初始化MySQL表 (幂等: 建表 + 存量表补列/补索引)
+deeprag init-db               # 等价旧入口: python scripts/init_mysql.py
 
 # 5. 启动 (二选一)
 bash start.sh                 # 一键: 后端:8000 + 前端:5173, 合并日志, Ctrl+C 全停
@@ -205,11 +205,28 @@ uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v0.3.1"   
 - **三个工具**：`kb_list`（列出可见知识库）/ `kb_search`（混合检索 + Cross-Encoder 精排，不调 LLM，约 1~2s）/ `kb_ask`（完整 CRAG 问答，一般 8~30s，答案自带引用与 `kb_grounded` 校验标记；非 grounded 的诚实降级会在 `source` 里注明）
 - **安全口径与 Web 端一致**：令牌只能检索"公共库 + 本人私有库"，且**不能调用 REST API**（最小权限）；越权/失效令牌返回结构化错误
 - **配置定位**：默认读启动目录下的 `.env`。从别的目录启动（Claude Code 通常开在你自己的工作区）必须用 `DEEPRAG_ENV_FILE` 指定后端那份 `.env` 的绝对路径；`.env` 里的相对路径以该文件所在目录为基准
-- **自检**：`python scripts/test_mcp_stdio.py -- <启动命令>` 一条命令验证三工具全链路，失败会给出原因、已知故障的修法和 server 日志尾部
+- **自检**：`deeprag mcp-check -- <启动命令>` 一条命令验证三工具全链路，失败会给出原因、已知故障的修法和 server 日志尾部（旧入口 `python scripts/test_mcp_stdio.py -- …` 等价）
 
 > ⚠️ v0.3.0 没写清楚、v0.3.1 修正的两点：(1) **Docker 全栈部署不要在宿主机运行 MCP 去连它**——文档对象在容器卷里，宿主机进程读不到父块上下文，**不报错但答案质量下降**（`kb_search` 返回的 `parent_chars` 全为 0 即是此症）；(2) 从 v0.3.0 升级需 `docker compose -f docker-compose.full.yml up -d --build` 重建镜像，旧镜像里没有 `deeprag-mcp`。
 >
-> 📝 接不上时先跑自检脚本；想了解每个坑是怎么定位的，见 [MCP 接入实录：七个坑的现象 / 定位 / 修法](docs/articles/mcp-integration-war-story.md)（[English](docs/articles/mcp-integration-war-story.en.md)）。
+> 📝 接不上时先跑自检；想了解每个坑是怎么定位的，见 [MCP 接入实录：七个坑的现象 / 定位 / 修法](docs/articles/mcp-integration-war-story.md)（[English](docs/articles/mcp-integration-war-story.en.md)）。
+
+## 🧰 命令行工具（`deeprag`）
+
+装完包就有一个统一入口（零新增依赖；`deeprag --help` 秒开，重依赖只在对应子命令触发时加载）。容器镜像里同样可用：`docker compose -f docker-compose.full.yml exec api deeprag <子命令>`。
+
+| 命令 | 作用 |
+|---|---|
+| `deeprag init-db` | 初始化 MySQL 表结构，幂等（建表 + 存量表补列/补索引 + 运行时 DDL） |
+| `deeprag seed` | 往 default 知识库灌入 48 篇演示语料（库非空则跳过） |
+| `deeprag eval run [--only all\|retrieval\|crag] [--resumable] [--max-q N]` | golden 消融评测，报告写入 `docs/trials/` |
+| `deeprag eval aggregate [--v2] [trial_id …]` | 把 trial CSV 聚合成基线表（mean±std） |
+| `deeprag eval calibrate-rerank [--pos-n N]` | rerank 阈值标定——**换 rerank 模型后必跑** |
+| `deeprag bench longbench …` | 公开长文档基准 LongBench（见下节） |
+| `deeprag bench score --workspace <目录>` | 对已跑完的 LongBench 工作目录重新打分 / 出报告（不调模型） |
+| `deeprag mcp-check -- <启动命令>` | MCP stdio 全链路自检 |
+
+> `scripts/` 下的旧入口（`init_mysql.py` / `run_w2_eval.py` / `aggregate_baseline.py` / `calibrate_rerank.py` / `test_mcp_stdio.py`）全部保留，参数不变，内部转调上面的子命令。
 
 ## 🧪 评测与消融
 
@@ -231,9 +248,31 @@ v5（v4 + 20 个带指代的多轮问 = 120问）多轮 judge_answer **0.950**�
 复现评测：
 
 ```bash
-python scripts/run_w2_eval.py --only all        # 消融+漏斗+CRAG+不可答
-python scripts/aggregate_baseline.py            # 聚合基线 mean±std
+deeprag eval run --only all        # 消融+漏斗+CRAG+不可答 (旧入口: python scripts/run_w2_eval.py)
+deeprag eval aggregate             # 聚合基线 mean±std (旧入口: python scripts/aggregate_baseline.py)
 ```
+
+### 公开长文档基准：LongBench（跑批器已就绪，全量结果待产出）
+
+自建 golden 集能衡量"改动前后"，但没法和别人比。`deeprag bench longbench` 把 [LongBench (v1)](https://github.com/THUDM/LongBench) 的 12 个文档问答/摘要数据集接进了同一条生产链路：
+
+- **口径**：每题的文档按生产方式入库（段落块 → 父子分块 → 混合检索 + 精排），问题用官方提示词（去掉内联全文那一段），答案按**官方指标**打分（F1 / ROUGE-L，多参考答案取 max）；预测先去掉 `[n]` 引用标记，再按官方 `max_gen` 截断
+- **和谁比**：对应 LongBench 论文里的 *retrieval* 设置（检索器 + 生成模型），不是长上下文读全文的设置
+- **隔离**：默认只连本机 Qdrant（拒绝远程库，需显式 `--allow-remote-qdrant`）、禁用联网搜索（答案必须来自文档）；同一工作目录重跑即续跑；端点偶发 5xx / 超时的题在收尾时自动重试（`--retry-rounds`，默认 2 轮）
+- **报告**：按数据集、按文档长度分桶（0-4k / 4-8k / 8k+），附 token 用量、费用估算（`--price-in/--price-out`）和"精排证据里有没有参考答案"的诊断列
+
+```bash
+pip install -e ".[bench]"            # ROUGE-L 指标依赖(与官方同一个 rouge 实现)
+deeprag bench longbench --list       # 支持的数据集
+# 数据: huggingface.co/datasets/THUDM/LongBench 的 data.zip(114MB, 解压得 data/<dataset>.jsonl); 国内可走 hf-mirror.com
+docker run -d --name deeprag-bench-qdrant -p 127.0.0.1:16333:6333 qdrant/qdrant:v1.15.5
+deeprag bench longbench --data <path>/data --plan --per-dataset 15        # 只看抽样计划, 不调API
+deeprag bench longbench --data <path>/data --per-dataset 15 \
+    --qdrant-host 127.0.0.1 --qdrant-port 16333 --price-in 2 --price-out 8  # 小规模试跑
+deeprag bench score --workspace data/bench/longbench/<目录>                 # 只重新打分/出报告, 不调模型
+```
+
+> 状态：全量 2,350 题的结果尚未产出；产出后会把上面的"非公开基准"注记换成可对比的数字。
 
 <details>
 <summary><b>全部验证脚本</b></summary>
@@ -274,11 +313,12 @@ DeepRAG/
 ├── src/agents/        # CRAG 状态机 + ReAct/Planner Agent + 查询路由
 ├── src/retrieval/     # 混合检索(RRF) + 嵌入 + Cross-Encoder 精排
 ├── src/storage/       # Qdrant / MySQL(aiomysql) / OSS / Repository 层
-├── src/evaluation/    # golden 集 + 消融评测器(断点续跑/熔断/独立judge)
+├── src/evaluation/    # golden 集 + 消融评测器(断点续跑/熔断/独立judge) + LongBench 公开基准(deeprag bench)
+├── src/cli/           # deeprag 命令行: init-db / seed / eval / bench / mcp-check
 ├── src/core/          # 配置 / LLM网关 / lifespan / 日志
 ├── src/memory/        # 短期记忆治理(默认开) + 长期记忆(默认关断,待A/B)
 ├── src/mcp_server/    # MCP server(stdio): Claude Code / Cursor 即插即用
-├── scripts/           # 验证脚本 + 评测执行器 + MCP stdio 自检
+├── scripts/           # 集成验证脚本 + 旧入口(转调 deeprag CLI)
 ├── docs/trials/       # 全量评测 trial 记录 + 基线
 └── tests/unit/        # 单元测试(CI)
 ```
@@ -291,9 +331,10 @@ DeepRAG/
 - [x] 安全加固（检索范围服务端收敛 + JWT fail-fast + 登录/注册限流，20261204）
 - [x] **MCP 之外的部署体验**（20261204）：应用层 Dockerfile + 全栈 compose 一条命令起全套；本地磁盘对象存储后端（摆脱阿里云 OSS 强依赖）；`SEED_DEMO=true` 启动即灌演示语料
 - [x] **MCP server**（20261206）：`kb_list` / `kb_search` / `kb_ask` 三工具，Claude Code / Cursor 即插即用；v0.3.1 补齐接入体验（长效接入令牌 + 面板、容器内运行、`DEEPRAG_ENV_FILE`、stdio 自检脚本）
+- [x] **`deeprag` 命令行**（20261207）：建库 / 演示语料 / golden 评测 / MCP 自检收编为子命令；新增 LongBench 公开长文档基准跑批器（官方口径、隔离、断点续跑）
 - [ ] 精排侧优化：剩余口语问缺口已定位为 cross-encoder 打分瓶颈（文档在候选池但得分<0.30）→ 本地 reranker / 分问阈值校准
 - [ ] 长期记忆质量 A/B 重评（代码保留，默认关断）
-- [ ] 英文界面 (i18n) + 公开长文档基准上的可对比评测
+- [ ] 英文界面 (i18n)；LongBench 全量结果并写入 README（跑批器已就绪）
 
 ## 📚 文档
 
