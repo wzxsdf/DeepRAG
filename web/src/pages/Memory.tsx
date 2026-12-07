@@ -1,4 +1,4 @@
-import { t, useLang } from "@/lib/i18n"
+import { locale, t, useLang } from "@/lib/i18n"
 // 记忆管理页 - 长期记忆(agent_memory) + 用户画像facts(user_facts) + 整合器
 // 后端已收紧为"仅本人"(JWT推导); 未启用时(metrics.memory空)显示引导卡
 
@@ -37,7 +37,7 @@ const TYPE_FILTERS: { key: MemoryType | ''; label: string }[] = [
 function fmtTime(ts: string | null): string {
   if (!ts) return '-';
   const d = new Date(ts);
-  return isNaN(d.getTime()) ? ts : d.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return isNaN(d.getTime()) ? ts : d.toLocaleString(locale(), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 // 编辑长期记忆弹窗(content + importance)

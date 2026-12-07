@@ -1,4 +1,4 @@
-import { t, useLang, type MessageKey } from "@/lib/i18n"
+import { locale, t, useLang, type MessageKey } from "@/lib/i18n"
 // 聊天界面组件 - Zustand + SSE(streamQuery) + Markdown
 // 视觉对齐全局 indigo→violet 渐变设计语言; 入场动效与 KnowledgeBase/Monitor 一致(framer-motion)
 
@@ -187,7 +187,7 @@ function AssistantBubble({ message }: { message: ChatMessage }) {
   const content = message.content || '';
   const time =
     message.timestamp instanceof Date && !isNaN(message.timestamp.getTime())
-      ? message.timestamp.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+      ? message.timestamp.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })
       : null;
   const sourceMeta = message.source ? SOURCE_META[message.source] : null;
 
