@@ -32,8 +32,11 @@ async def _resolve_query_kb_ids(kb_ids: list[str] | None, user_id: str, mysql: M
       等于检索到所有用户的私有库内容(owner_id只在列表接口生效, 检索层从未按owner过滤)。
     """
     if kb_ids:
+        # ponytail: 批量取(20261208, 原N次串行get的N+1查询热路径); 缺失/已软删的id不在映射里
+        # → ensure_kb_readable(None)→404, 与逐个get语义一致
+        kbs = await KBRepository(mysql).get_many(list(kb_ids))
         for kb_id in kb_ids:
-            ensure_kb_readable(await KBRepository(mysql).get(kb_id), user_id)
+            ensure_kb_readable(kbs.get(kb_id), user_id)
         return list(kb_ids)
     visible = await KBRepository(mysql).list_visible_ids(user_id)
     return visible or [NO_VISIBLE_KB_SENTINEL]

@@ -122,6 +122,19 @@ class KBRepository:
         return KnowledgeBase(id=r["id"], tenant_id=r["tenant_id"], name=r["name"], status=r.get("status", "ACTIVE"),
                              owner_id=r.get("owner_id"), deleted_at=r.get("deleted_at"),
                              deleted_by=r.get("deleted_by"), created_at=r.get("created_at"))
+    async def get_many(self, kb_ids: list[str]) -> dict[str, KnowledgeBase]:
+        """批量取KB(一次IN查询, id→KB映射; 不存在/已软删的不在结果里)。
+        /query显式kb_ids的逐个可见性校验原来N次串行get(每次一行SQL), 热路径收敛为1次。"""
+        if not kb_ids:
+            return {}
+        placeholders = ",".join("%s" for _ in kb_ids)
+        rows = await self._m.fetch(
+            f"SELECT * FROM knowledge_bases WHERE id IN ({placeholders}) AND deleted_at IS NULL", *kb_ids)
+        return {r["id"]: KnowledgeBase(
+            id=r["id"], tenant_id=r["tenant_id"], name=r["name"], status=r.get("status", "ACTIVE"),
+            owner_id=r.get("owner_id"), deleted_at=r.get("deleted_at"),
+            deleted_by=r.get("deleted_by"), created_at=r.get("created_at")) for r in rows}
+
 
     async def find_including_deleted(self, kb_id: str) -> dict | None:
         # 幂等检查: 故意不过滤deleted_at(已删→返回deleted_at非空, 调用方据此判幂等)

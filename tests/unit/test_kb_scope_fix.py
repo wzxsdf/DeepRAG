@@ -33,7 +33,8 @@ class FakeMySQL:
 
     async def fetch(self, sql, *args):
         self.calls.append(("fetch", sql, args))
-        return self._rows
+        # ponytail: get_many走fetch — 只给了row=canned单行的旧用例(原走fetchrow/get)同样可复用
+        return self._rows if self._rows else ([self._row] if self._row else [])
 
     async def fetchrow(self, sql, *args):
         self.calls.append(("fetchrow", sql, args))
