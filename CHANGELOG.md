@@ -19,10 +19,13 @@
 - **证据注入加总预算**（`EVIDENCE_TOTAL_MAX_CHARS=8000`）：旧实现 5 条证据全文无上限，长文档场景（LongBench smoke 实测单文档 294 块）单问 prompt 可膨胀到数万字符；超预算证据降为占位符但 `[n]` 编号保留，引用校验不受影响；golden 短文档语料不触发
 - **plan 步骤并行执行**：planner 产出的步骤相互独立，原逐步串行 await（延迟=求和），改 `asyncio.gather`（延迟=最慢一步），结果按计划顺序回填
 - **middleware 清理**：删除从未挂载的 `StreamingLogMiddleware`（死代码，且 `_events` 列表若挂载会无限增长）；`ToolAuditMiddleware` 去掉进程级累计计数器——实例挂在全局单例 agent 上，日志里的 `call_count` 是跨请求累计值，语义误导
+- **purpose 级采样温度贯通**（`chat_temperature_generate/fast/reason`，默认全 0 = 与旧全局固定 0 行为完全一致）：rewrite/规划类任务需要多样性时经 env 调高，judge 链路不接温度（评测必须确定性，恒 0）。本次只铺配置面不改默认行为，消融后定值
+- **token 事件补 `round` 字段**（additive，前端忽略未知键零兼容风险）：generate 节点的 token 流携带 `retry_count`，修复 verify 失败重生成时前端收到第二轮 token 流却无轮次标记、无法区分"替换还是追加"的问题（前端按 round 替换渲染留作后续）
+- **`/query` 显式 kb_ids 校验的 N+1 查询收敛**：逐个 `KBRepository.get`（N 次串行单行 SQL）改为 `get_many` 一次 IN 查询；缺失/已软删 id 的 404 语义与逐个 get 完全一致
 
 ### 验证口径（诚实声明）
 
-- 单测 218 passed（+15：harness 修复回归 7 / chat_json 方案缓存 5 / token 估算校准 2）；ruff 项目全规则全过
+- 单测 240 passed（较上轮 +22：社区 PR doctor 测试 17 + 本轮温度贯通 3 / round 字段 1 / 批量查询 1）；ruff 项目全规则全过
 - **未跑 golden 对照**：kb 片段截断、token 估算校准（多轮治理窗口变小）、plan 并行三项都改了运行时行为——改动前后 `deeprag eval run` 对照待跑；其中 token 校准一项建议必跑（v5 多轮 judge 0.950 的测量口径变了）
 - 修复合计经离线假对象单测验证行为正确性；延迟收益（方案缓存、并行）的量化未实测
 
