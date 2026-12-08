@@ -45,7 +45,12 @@ class ModelGateway:
             provider = model_str.split(":", 1)[0]
             pcfg = self._s.providers.get(provider)
             # ponytail: 硬超时(20261127实测: 默认600s×3兜底方案在端点黑洞时单问挂~30min)
-            kwargs: dict = {"temperature": 0, "max_retries": 2,
+            # 温度按purpose取(20261208贯通, 默认全0=与旧全局固定0行为一致; judge恒0评测确定性)
+            purpose_temperature = {"generate": self._s.chat_temperature_generate,
+                                   "fast": self._s.chat_temperature_fast,
+                                   "reason": self._s.chat_temperature_reason}.get(purpose, 0.0)
+            kwargs: dict = {"temperature": purpose_temperature,
+                            "max_retries": 2,
                             "request_timeout": self._s.chat_request_timeout}
             # ponytail: purpose级输出token封顶(config默认0=不封顶); 长输出只在长尾出现, 封顶直接压p95
             purpose_max_tokens = {"generate": self._s.chat_generate_max_tokens,

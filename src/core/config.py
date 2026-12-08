@@ -117,6 +117,14 @@ class Settings(BaseSettings):
     chat_generate_max_tokens: int = 0
     chat_fast_max_tokens: int = 0
 
+    # --- purpose级采样温度(20261208贯通; 默认全0 = 与旧全局固定0行为完全一致) ---
+    # 0温度对事实类任务(grade/verify/带引用生成)是正确默认; rewrite/规划类任务需要多样性时调高
+    # (如RETRIEVAL_QUERY_REWRITE改写用fast, plan步骤分解用reason)。judge评测链路不接温度(评测必须
+    # 确定性, 恒0)。值域0~2, 经ModelGateway构造chat model时生效, 消融后定值。
+    chat_temperature_generate: float = 0.0
+    chat_temperature_fast: float = 0.0
+    chat_temperature_reason: float = 0.0
+
     # --- Langfuse(LLM trace, 阶段2接ModelGateway); 三key齐全即启用 ---
     langfuse_host: str = ""
     langfuse_public_key: str = ""
