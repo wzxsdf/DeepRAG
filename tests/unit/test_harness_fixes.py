@@ -181,3 +181,64 @@ def test_kb_search_dead_model_removed():
     """KBSearchResult 死模型已删(工具返回 str, 该 BaseModel 从未被引用)。"""
     import src.tools.kb_search as m
     assert not hasattr(m, "KBSearchResult")
+
+
+# ---------- token 事件 round 字段(additive, 20261208) ----------
+
+def test_stream_answer_token_events_carry_round(monkeypatch):
+    """generate 传 event_extra 时 token 事件带 round(前端可区分重生成轮次); 不传时无该键(向后兼容)。"""
+    import langgraph.config as lg_config
+
+    from src.agents.graph import _stream_answer
+
+    events = []
+
+    class Rec:
+        def __call__(self, ev):
+            events.append(ev)
+
+    monkeypatch.setattr(lg_config, "get_stream_writer", lambda: Rec())
+
+    async def fake_chat_stream(messages):
+        for t in ["a", "b"]:
+            yield t
+
+    monkeypatch.setattr("src.core.llm.chat_stream", fake_chat_stream)
+    assert _run(_stream_answer([{"role": "user", "content": "q"}], None, {"round": 2})) == "ab"
+    assert events == [{"tag": "token", "text": "a", "round": 2},
+                      {"tag": "token", "text": "b", "round": 2}]
+    # 不传 event_extra: 事件无 round 键(plan/reply_direct 路径与旧事件形态一致)
+    events.clear()
+    _run(_stream_answer([{"role": "user", "content": "q"}]))
+    assert events and "round" not in events[0]
+
+
+# ---------- KBRepository.get_many 批量查询(20261208, N+1→1) ----------
+
+def test_kb_repository_get_many_single_batch_query():
+    """显式 kb_ids 逐个校验原来 N 次串行 get(每次一行 SQL), get_many 收敛为 1 次 IN 查询。"""
+    from src.storage.repositories import KBRepository
+
+    class FakeMySQL:
+        def __init__(self):
+            self.queries = []
+
+        async def fetch(self, sql, *args):
+            self.queries.append((sql, args))
+            return [{"id": i, "tenant_id": "default", "name": i, "status": "ACTIVE",
+                     "owner_id": None if i == "kb1" else "u2", "deleted_at": None,
+                     "deleted_by": None, "created_at": None} for i in args]
+
+        async def fetchrow(self, sql, *args):
+            raise AssertionError("get_many 不应再走逐个 fetchrow")
+
+    m = FakeMySQL()
+    kbs = _run(KBRepository(m).get_many(["kb1", "kb2"]))
+    assert set(kbs) == {"kb1", "kb2"}
+    assert kbs["kb1"].owner_id is None and kbs["kb2"].owner_id == "u2"
+    assert len(m.queries) == 1
+    assert "IN (%s,%s)" in m.queries[0][0]
+    assert m.queries[0][1] == ("kb1", "kb2")
+    # 空列表零查询
+    assert _run(KBRepository(m).get_many([])) == {}
+    assert len(m.queries) == 1

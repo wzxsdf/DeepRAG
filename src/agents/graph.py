@@ -67,11 +67,15 @@ class AgentState(TypedDict):
     memory_context: str  # P1 长期记忆注入文本(供prompt参考, 空=无记忆)
 
 
-async def _stream_answer(messages: list[dict], llm: LLMClient | None = None) -> str:
+async def _stream_answer(messages: list[dict], llm: LLMClient | None = None,
+                         event_extra: dict | None = None) -> str:
     """流式生成回复, 逐token经stream_writer推前端(打字机); 失败兜底非流式chat.
     ponytail: 抽自原_generate_node, 供generate/reply_direct/open_answer复用(DRY).
     llm=None时解析默认单例(20261208修复: 旧签名必传llm, plan_agent跨模块少参调用
-    TypeError被except吞掉→plan模式综合从未流式, 每次都静默走非流式兜底)."""
+    TypeError被except吞掉→plan模式综合从未流式, 每次都静默走非流式兜底).
+    event_extra: 附加进token事件的字段(additive, 前端忽略未知键) — generate传round
+    区分重生成轮次, 修复: verify失败重生成时前端收到第二轮token流, 无轮次标记无法
+    区分"替换"还是"追加", 只能靠猜。"""
     from langgraph.config import get_stream_writer
     client = llm or get_default_llm_client()
     try:
@@ -84,7 +88,7 @@ async def _stream_answer(messages: list[dict], llm: LLMClient | None = None) -> 
             parts.append(tok)
             if writer:
                 try:
-                    writer({"tag": "token", "text": tok})
+                    writer({"tag": "token", "text": tok, **(event_extra or {})})
                 except Exception:
                     pass
         return "".join(parts)
@@ -365,8 +369,10 @@ def _make_generate_node(llm: LLMClient):
         mem = state.get("memory_context", "")
         if mem:
             prompt = f"{mem}\n\n{prompt}"
-        # ponytail: 流式生成抽到_stream_answer(DRY), 复用同一段token推送逻辑
-        ans = await _stream_answer([{"role": "user", "content": prompt}], llm)
+        # ponytail: 流式生成抽到_stream_answer(DRY), 复用同一段token推送逻辑;
+        # token事件带round=retry_count区分重生成轮次(首轮0, verify打回的第n次重生成为n)
+        ans = await _stream_answer([{"role": "user", "content": prompt}], llm,
+                                   {"round": state.get("retry_count", 0)})
         return {"generation": ans}
     return _generate_node
 
