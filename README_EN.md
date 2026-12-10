@@ -194,9 +194,12 @@ curl -X POST http://localhost:8000/api/v1/query \
 - [x] **Deployment** (20261204): app-level Dockerfile + full-stack compose one-command up; local disk object storage backend (no OSS required); demo corpus seeded on first start (`SEED_DEMO=true`)
 - [x] **MCP server** (20261206): `kb_list` / `kb_search` / `kb_ask`, plug-and-play with Claude Code / Cursor; v0.3.1 completes the setup experience (long-lived access token + panel, in-container MCP, `DEEPRAG_ENV_FILE`, stdio self-check script)
 - [x] **`deeprag` CLI** (20261207): schema init / demo seed / golden eval / MCP self-check as sub-commands; plus a LongBench public-benchmark runner (official protocol, isolated, resumable)
+- [ ] **Pending decision: golden-set re-run** (high priority) — the CJK token-estimator fix effectively shrank the multi-turn governance window; golden v5 judge 0.950 was measured on the old chars/4 estimator, so re-run to confirm no regression (~¥5-8 / 120 questions / 20-40 min, `deeprag eval run --only crag`); the same run covers the 600-char tool-snippet and plan-parallelism behavior changes
+- [ ] **Pending decision: summarization handling before the full LongBench run** — the 4 summarization datasets are 34% of questions / ~52% of LLM cost and structurally mismatch the "top-5 chunks after rerank" evidence supply (kb_grounded 11/60): bigger context budget / map-reduce / label as a known weakness and run QA-only
 - [ ] Reranker-side optimization: the remaining colloquial-question gap is localized to cross-encoder scoring (docs retrieved but scored <0.30) → local reranker / per-question threshold calibration
 - [ ] Long-term memory A/B re-evaluation (code retained, off by default)
-- [ ] English UI (i18n); full LongBench run with comparable numbers in this README (harness ready)
+- [x] English UI (i18n) (20261207, community PR #9: dependency-free bilingual dictionary, Chinese default unchanged)
+- [ ] Full LongBench results written into this README (harness ready; see the summarization decision above)
 
 ## Docs
 

@@ -335,9 +335,12 @@ DeepRAG/
 - [x] **MCP 之外的部署体验**（20261204）：应用层 Dockerfile + 全栈 compose 一条命令起全套；本地磁盘对象存储后端（摆脱阿里云 OSS 强依赖）；`SEED_DEMO=true` 启动即灌演示语料
 - [x] **MCP server**（20261206）：`kb_list` / `kb_search` / `kb_ask` 三工具，Claude Code / Cursor 即插即用；v0.3.1 补齐接入体验（长效接入令牌 + 面板、容器内运行、`DEEPRAG_ENV_FILE`、stdio 自检脚本）
 - [x] **`deeprag` 命令行**（20261207）：建库 / 演示语料 / golden 评测 / MCP 自检收编为子命令；新增 LongBench 公开长文档基准跑批器（官方口径、隔离、断点续跑）
+- [ ] **待决策：golden 对照复跑**（优先级高）——中文 token 估算校准后多轮治理窗口实质变小，golden v5 多轮 judge 0.950 是旧口径（chars/4）下测得，需重跑确认无回退；同轮可覆盖 kb 片段截断 600 / plan 步骤并行两项行为变化（约 ¥5-8 / 120 问 / 20-40 分钟，`deeprag eval run --only crag`）
+- [ ] **待决策：LongBench 摘要类处理**（全量跑前置）——4 个摘要类数据集占 34% 题量 / ~52% LLM 费用，且与"精排 top-5 证据供给"结构性不匹配（kb_grounded 11/60）：提高上下文预算 / map-reduce / 标注已知弱项只跑问答类，三选一
 - [ ] 精排侧优化：剩余口语问缺口已定位为 cross-encoder 打分瓶颈（文档在候选池但得分<0.30）→ 本地 reranker / 分问阈值校准
 - [ ] 长期记忆质量 A/B 重评（代码保留，默认关断）
-- [ ] 英文界面 (i18n)；LongBench 全量结果并写入 README（跑批器已就绪）
+- [x] 英文界面 (i18n)（20261207，社区 PR #9：零依赖双语字典，默认中文不变）
+- [ ] LongBench 全量结果并写入 README（跑批器已就绪；前置见上方"摘要类处理"待决策项）
 
 ## 📚 文档
 
