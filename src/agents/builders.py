@@ -43,7 +43,9 @@ def get_react_agent(
         return _react_agent
 
     from langchain.agents import create_agent
-    from langchain.agents.middleware import SummarizationMiddleware
+    from langchain.agents.middleware import ModelCallLimitMiddleware, SummarizationMiddleware
+
+    from src.core.config import get_settings
 
     llm = get_gateway().chat_model("fast")
 
@@ -60,6 +62,11 @@ def get_react_agent(
             ),
             # 工具调用审计中间件
             ToolAuditMiddleware(),
+            # Cap model calls per question: without it a model stuck calling tools runs ~2,500 calls.
+            # "error" lets run_react_agent answer with an explicit step-limit message.
+            ModelCallLimitMiddleware(
+                run_limit=get_settings().react_agent_max_model_calls, exit_behavior="error"
+            ),
         ],
         system_prompt=TOOL_AGENT_PROMPT,
     )

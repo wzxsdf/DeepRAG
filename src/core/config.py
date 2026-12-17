@@ -4,6 +4,7 @@
 
 from dataclasses import dataclass
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -168,6 +169,13 @@ class Settings(BaseSettings):
     # 端点黑洞(无RST的挂起连接)时单问可挂~30min(20261127实测评测卡死13min+)。120s兜底足够
     # 覆盖正常调用(flash模型p99<30s), 超时走异常路径(自愈重试/评测可疑计数)。
     chat_request_timeout: int = 120
+
+    # --- tool agent model-call cap ---
+    # create_agent has no model-call limit by default: a model that keeps asking for tools runs
+    # until LangGraph's recursion limit (~2,500 model calls), which then raises GraphRecursionError
+    # (HTTP 500 from /query). Applies to the tool agent used by "quick" and "agent" modes; routing
+    # or summarization can make separate model calls. Must be at least 1.
+    react_agent_max_model_calls: int = Field(default=20, ge=1)
 
     # --- rerank模型(20261127, P0精排优化A/B) ---
     # SiliconFlow同端点可换: BAAI/bge-reranker-v2-m3(现役) / Qwen/Qwen3-Reranker-0.6B|4B|8B /

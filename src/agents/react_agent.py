@@ -1,7 +1,11 @@
 # ReAct Agent - 工具调用闭环Agent
 
+from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain_core.messages import ToolMessage
 from langgraph.config import get_stream_writer
+
+# Returned when the tool agent reaches react_agent_max_model_calls (Settings) without a final answer.
+STEP_LIMIT_ANSWER = "抱歉，这个问题需要的工具调用步骤超过了上限，没能完成。可以换个更具体的问法再试。"
 
 
 async def run_react_agent(retriever, question: str, tenant_id: str = "default",
@@ -32,6 +36,13 @@ async def run_react_agent(retriever, question: str, tenant_id: str = "default",
     msgs.append({"role": "user", "content": q})
     configurable = {"retriever": retriever, "tenant_id": tenant_id, "kb_ids": kb_ids}
 
+    try:
+        return await _stream_agent(agent, msgs, configurable, writer)
+    except ModelCallLimitExceededError:
+        return {"generation": STEP_LIMIT_ANSWER, "source": "fallback_unverified"}
+
+
+async def _stream_agent(agent, msgs, configurable, writer) -> dict:
     final_text, used_tool = "", False
     async for mode, chunk in agent.astream(
         {"messages": msgs}, config={"configurable": configurable}, stream_mode=["messages", "updates"]
