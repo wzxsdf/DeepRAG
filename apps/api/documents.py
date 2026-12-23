@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
 
-from apps.api.access import ensure_kb_readable
+from apps.api.access import ensure_kb_readable, ensure_kb_writable
 from src.core.lifespan import get_mysql, get_oss, get_qdrant
 from src.security.auth import get_current_user
 from src.storage.mysql import MySQLStore
@@ -90,12 +90,12 @@ async def presign_upload(req: PresignRequest, user: dict = Depends(get_current_u
 async def confirm_upload(req: ConfirmUploadRequest, background_tasks: BackgroundTasks,
                          user=Depends(get_current_user),
                          mysql: MySQLStore = Depends(get_mysql)) -> DocumentResponse:
-    """确认上传,触发入库. 校验KB可写(非DELETING/DELETED, 并发保护). P3: 私有库仅owner可传."""
+    """确认上传,触发入库. 校验KB可写(WP-01: 公共库只读→403; 非DELETING/DELETED, 并发保护). 私有库仅owner可传."""
     document_id = str(uuid.uuid4())
     version_id = str(uuid.uuid4())
     job_id = str(uuid.uuid4())
     # ponytail: 并发保护 — KB正在删除/已删除则拒绝上传(409)
-    kb = ensure_kb_readable(await KBRepository(mysql).get(req.kb_id), user["user_id"])
+    kb = ensure_kb_writable(await KBRepository(mysql).get(req.kb_id), user["user_id"])
     if not kb:
         raise HTTPException(404, "知识库不存在")
     if kb.status in ("DELETING", "DELETED"):
@@ -125,6 +125,11 @@ async def list_documents(kb_id: str | None = None, user=Depends(get_current_user
 async def _kb_readable_by_id(kb_id: str, user_id: str, mysql: MySQLStore):
     """按id取KB并校验读权限(access.ensure_kb_readable的路由侧薄封装)."""
     return ensure_kb_readable(await KBRepository(mysql).get(kb_id), user_id)
+
+
+async def _kb_writable_by_id(kb_id: str, user_id: str, mysql: MySQLStore):
+    """按id取KB并校验写权限(WP-01: 公共库只读→403; 私有库仅owner)."""
+    return ensure_kb_writable(await KBRepository(mysql).get(kb_id), user_id)
 
 
 @router.get("/documents/{document_id}/preview")
@@ -160,14 +165,14 @@ async def delete_document(document_id: str, user=Depends(get_current_user),
                           oss: OssStore = Depends(get_oss),
                           qdrant: QdrantWriter = Depends(get_qdrant)):
     """删除文档: 软删documents(审计) + 物理清理Qdrant/OSS/MySQL子表. 幂等(已删返回DELETED).
-    P3: 文档所在KB私有且非owner→403."""
+    WP-01: 公共库只读→403; 私有库仅owner."""
     doc_repo = DocumentRepository(mysql)
     row = await doc_repo.find_for_delete(document_id)
     if not row:
         raise HTTPException(404, "文档不存在")
     if row.get("deleted_at"):
         return {"document_id": document_id, "status": "DELETED"}  # 幂等
-    await _kb_readable_by_id(row["kb_id"], user["user_id"], mysql)
+    await _kb_writable_by_id(row["kb_id"], user["user_id"], mysql)
     await purge_document(document_id, user["user_id"], mysql, oss, qdrant,
                          user.get("tenant_id", "default"))
     return {"document_id": document_id, "status": "DELETED"}

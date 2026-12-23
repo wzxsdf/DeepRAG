@@ -5,6 +5,8 @@ export interface KbItem {
   name: string
   doc_count: number
   created_at: string
+  // WP-01: 公共库只读(owner_id=NULL), 私有库仅owner可写; 前端据此隐藏写控件(安全边界在后端)
+  can_write: boolean
 }
 
 export const kbApi = {

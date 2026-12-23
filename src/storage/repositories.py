@@ -93,8 +93,9 @@ class KBRepository:
             id, tenant_id, owner_id, name)
 
     async def list_with_doc_count(self, user_id: str | None = None) -> list[KBWithCount]:
-        """KB列表(含文档数). P3: 传user_id则只返回公共库+该用户私有库; None=不过滤(监控/脚本用)."""
-        sql = ("SELECT kb.id, kb.name, kb.created_at, COUNT(d.id) AS doc_count "
+        """KB列表(含文档数). P3: 传user_id则只返回公共库+该用户私有库; None=不过滤(监控/脚本用).
+        WP-01: 带出owner_id供路由计算can_write(前端据此隐藏写控件)."""
+        sql = ("SELECT kb.id, kb.name, kb.owner_id, kb.created_at, COUNT(d.id) AS doc_count "
                "FROM knowledge_bases kb LEFT JOIN documents d "
                "ON d.kb_id=kb.id AND d.deleted_at IS NULL "
                "WHERE kb.deleted_at IS NULL")
@@ -102,9 +103,10 @@ class KBRepository:
         if user_id is not None:
             sql += " AND (kb.owner_id IS NULL OR kb.owner_id=%s)"
             args = (user_id,)
-        sql += " GROUP BY kb.id,kb.name,kb.created_at ORDER BY kb.created_at DESC"
+        sql += " GROUP BY kb.id,kb.name,kb.owner_id,kb.created_at ORDER BY kb.created_at DESC"
         rows = await self._m.fetch(sql, *args)
-        return [KBWithCount(id=r["id"], name=r["name"], doc_count=r["doc_count"], created_at=r["created_at"])
+        return [KBWithCount(id=r["id"], name=r["name"], doc_count=r["doc_count"],
+                            created_at=r["created_at"], owner_id=r.get("owner_id"))
                 for r in rows]
 
     async def list_visible_ids(self, user_id: str) -> list[str]:

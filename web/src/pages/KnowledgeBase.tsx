@@ -138,6 +138,11 @@ export default function KnowledgeBase() {
       toast.error(t('kb.selectFirst'))
       return
     }
+    // WP-01: 公共库只读, 上传入口禁用(后端403兜底)
+    if (currentKb && !currentKb.can_write) {
+      toast.error(t('kb.publicReadonly'))
+      return
+    }
     const list = Array.from(files).filter((f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf")
     if (list.length === 0) {
       toast.error(t('kb.pdfOnly'))
@@ -291,13 +296,15 @@ export default function KnowledgeBase() {
                         <div className="flex items-center gap-0.5">
                           <Badge variant="secondary" className="mr-1">{t('chat.docCount', { n: kb.doc_count })}</Badge>
                           {/* ponytail: 管理按钮默认隐藏, group-hover显(移动端常显); stopPropagation防触发进入 */}
-                          <button
-                            onClick={(e) => { e.stopPropagation(); setRenamingKb(kb); setRenameInput(kb.name) }}
-                            className={cn("p-1.5 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground", hoverBtn)}
-                            title={t('common.rename')}
-                          ><Pencil className="h-3.5 w-3.5" /></button>
-                          {/* ponytail: default库后端403禁删, 前端直接不渲染删除按钮 */}
-                          {kb.id !== "default" && (
+                          {/* WP-01: 公共库只读(can_write=false), 改名/删除按钮不渲染(后端403是安全边界) */}
+                          {kb.can_write && (
+                            <button
+                              onClick={(e) => { e.stopPropagation(); setRenamingKb(kb); setRenameInput(kb.name) }}
+                              className={cn("p-1.5 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground", hoverBtn)}
+                              title={t('common.rename')}
+                            ><Pencil className="h-3.5 w-3.5" /></button>
+                          )}
+                          {kb.can_write && (
                             <button
                               onClick={(e) => { e.stopPropagation(); setDeletingKb(kb); setDeleteInput("") }}
                               className={cn("p-1.5 rounded-md hover:bg-destructive/10 text-muted-foreground hover:text-destructive", hoverBtn)}
@@ -327,6 +334,18 @@ export default function KnowledgeBase() {
         ) : (
           /* ---- KB 详情视图 ---- */
           <>
+            {/* WP-01: 公共库只读 — 上传区替换为引导提示(先建私有库), 不留403死路 */}
+            {currentKb && !currentKb.can_write ? (
+              <Card className="mb-6 border-dashed">
+                <CardContent className="flex flex-col items-center justify-center py-10 text-center">
+                  <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-xl bg-muted">
+                    <BookOpen className="h-7 w-7 text-muted-foreground" />
+                  </div>
+                  <div className="font-medium">{currentKb.name}</div>
+                  <div className="text-xs text-muted-foreground mt-1">{t('kb.publicReadonly')}</div>
+                </CardContent>
+              </Card>
+            ) : (
             <label
               onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
               onDragLeave={() => setDragging(false)}
@@ -345,6 +364,7 @@ export default function KnowledgeBase() {
                 </CardContent>
               </Card>
             </label>
+            )}
 
             {/* 上传任务队列(批量/进度) */}
             {uploads.length > 0 && (
@@ -424,11 +444,14 @@ export default function KnowledgeBase() {
                           <Eye className="h-3.5 w-3.5" /> {t('kb.preview')}
                         </Button>
                         {/* ponytail: 文档删除(hover显/移动端常显, stopPropagation), 调DELETE级联清Qdrant/OSS/MySQL */}
-                        <button
-                          onClick={(e) => { e.stopPropagation(); setDeletingDoc(d) }}
-                          className={cn("p-1.5 rounded-md hover:bg-destructive/10 text-muted-foreground hover:text-destructive", hoverBtn)}
-                          title={t('kb.deleteDoc')}
-                        ><Trash2 className="h-3.5 w-3.5" /></button>
+                        {/* WP-01: 公共库只读, 文档删除按钮不渲染 */}
+                        {currentKb?.can_write && (
+                          <button
+                            onClick={(e) => { e.stopPropagation(); setDeletingDoc(d) }}
+                            className={cn("p-1.5 rounded-md hover:bg-destructive/10 text-muted-foreground hover:text-destructive", hoverBtn)}
+                            title={t('kb.deleteDoc')}
+                          ><Trash2 className="h-3.5 w-3.5" /></button>
+                        )}
                         <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform shrink-0", detail[d.id] && "rotate-180")} />
                       </motion.div>
                       {detail[d.id] && detail[d.id] !== "loading" && (

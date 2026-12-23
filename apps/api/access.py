@@ -15,5 +15,12 @@ def ensure_kb_readable(kb: KnowledgeBase | None, user_id: str) -> KnowledgeBase:
 
 
 def ensure_kb_writable(kb: KnowledgeBase | None, user_id: str) -> KnowledgeBase:
-    """校验用户对KB的写权限(改名/删除/上传): 私有库仅owner; 公共库(legacy)维持登录即可写(与旧行为一致)."""
-    return ensure_kb_readable(kb, user_id)
+    """校验用户对KB的写权限(改名/删除/上传/删文档): 私有库仅owner; 公共库(owner_id=NULL)一律只读.
+    1.0边界: 无管理员角色, 公共/seed数据仅经Repository写入, 不开放HTTP写入口."""
+    if kb is None:
+        raise HTTPException(404, "知识库不存在")
+    if kb.owner_id is None:
+        raise HTTPException(403, "公共知识库为只读, 请创建私有知识库后再写入")
+    if kb.owner_id != user_id:
+        raise HTTPException(403, "无权修改该知识库")
+    return kb

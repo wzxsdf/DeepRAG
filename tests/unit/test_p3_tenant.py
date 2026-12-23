@@ -113,7 +113,9 @@ async def test_kb_list_unscoped_without_user():
 
     m = FakeMySQL(rows=[])
     await KBRepository(m).list_with_doc_count(user_id=None)
-    assert "owner_id" not in m.calls[0][1], "监控/脚本口径(None)不过滤owner"
+    # WP-01: SELECT带出kb.owner_id(can_write用), 但监控/脚本口径(None)不得按owner过滤行
+    assert "owner_id=%s" not in m.calls[0][1] and "owner_id IS NULL" not in m.calls[0][1], \
+        "监控/脚本口径(None)不过滤owner"
 
 
 @pytest.mark.asyncio

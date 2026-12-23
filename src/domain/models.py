@@ -87,11 +87,12 @@ class ConversationMessage:
 
 @dataclass
 class KBWithCount:
-    # GET /kbs 列表: KB + 文档数聚合
+    # GET /kbs 列表: KB + 文档数聚合(owner_id供路由计算can_write, WP-01公共库只读)
     id: str
     name: str
     doc_count: int = 0
     created_at: str | None = None
+    owner_id: str | None = None
 
 
 @dataclass

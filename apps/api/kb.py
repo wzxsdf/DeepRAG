@@ -36,9 +36,11 @@ async def create_kb(req: KbCreate, user=Depends(get_current_user), mysql: MySQLS
 
 @router.get("/kbs")
 async def list_kbs(user=Depends(get_current_user), mysql: MySQLStore = Depends(get_mysql)):
-    """知识库列表(含文档数, 过滤已软删). P3: 仅公共库+当前用户私有库."""
+    """知识库列表(含文档数, 过滤已软删). P3: 仅公共库+当前用户私有库.
+    WP-01: can_write标记公共库只读/私有库owner, 前端据此隐藏写控件(后端才是安全边界)."""
     kbs = await KBRepository(mysql).list_with_doc_count(user_id=user["user_id"])
-    return [{"id": k.id, "name": k.name, "doc_count": k.doc_count, "created_at": str(k.created_at)} for k in kbs]
+    return [{"id": k.id, "name": k.name, "doc_count": k.doc_count, "created_at": str(k.created_at),
+             "can_write": k.owner_id == user["user_id"]} for k in kbs]
 
 
 @router.patch("/kbs/{kb_id}")
