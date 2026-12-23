@@ -16,6 +16,17 @@ from .query import router as query_router
 from .uploads_local import router as uploads_local_router
 
 setup_logging()  # ponytail: 尽早配置structlog(任何log前)
+
+
+def _api_version() -> str:
+    """WP-10: 版本单源 — 包元数据(pyproject), 未安装(源码直跑)回退1.0.0. 修与pyproject漂移."""
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        return version("deeprag")
+    except PackageNotFoundError:
+        return "1.0.0"
+
+
 app = FastAPI(
     title="DeepRAG API",
     description="""
@@ -28,7 +39,7 @@ app = FastAPI(
 * **智能问答** - 三种模式(快速/知识库/智能体)，支持多轮对话和引用追溯
 * **知识库管理** - 文档上传、解析、入库、删除全生命周期
 * **流式输出** - SSE实时推送Agent思考过程和答案
-* **多租户隔离** - 租户级数据隔离和权限控制
+* **用户级知识库隔离** - 单默认租户 + KB owner_id归属隔离(WP-01: 公共库只读; 真正多租户在路线图)
 
 ### 查询模式
 
@@ -47,7 +58,7 @@ app = FastAPI(
 * `fallback_unverified` - 常识(未验证)
 * `refused` - 拒绝回答
 """,
-    version="1.0.0",
+    version=_api_version(),
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",

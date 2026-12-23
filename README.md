@@ -87,8 +87,8 @@ DeepRAG is a production-style **Agentic RAG** system implementing **CRAG (Correc
 
 ```mermaid
 flowchart TB
-  subgraph INGEST[入库流水线]
-    A[PDF上传<br/>OSS presign直传] --> B[PyMuPDF解析<br/>页码+段落块]
+  subgraph INGEST[入库流水线<br/>独立worker进程(租约+重试)]
+    A[PDF上传<br/>预签名直传+票据校验] --> B[PyMuPDF解析<br/>页码+段落块]
     B --> C[父子分块<br/>parent-child chunking]
     C --> D[BGE-M3嵌入<br/>dense+sparse]
     D --> E[(Qdrant<br/>dense+BM25双路)]
@@ -110,7 +110,7 @@ flowchart TB
 
 ## 🚀 快速启动
 
-前置：Python 3.11+、Node.js 18+、Docker。
+前置：Python 3.11+、Node.js ^20.19 或 >=22.12（Vite 8 要求）、Docker。
 
 ### 方式一：Docker 全栈一键部署（推荐，无需阿里云账号）
 
@@ -139,13 +139,25 @@ copy .env.example .env        # Linux/macOS: cp .env.example .env
 deeprag init-db               # 等价旧入口: python scripts/init_mysql.py
 
 # 5. 启动 (二选一)
-bash start.sh                 # 一键: 后端:8000 + 前端:5173, 合并日志, Ctrl+C 全停
+bash start.sh                 # 一键: 入库worker + 后端:8000 + 前端:5173, 合并日志, Ctrl+C 全停
 # 或分别执行:
-#   python -m apps.api.main   # 后端 (入库流水线为API进程内异步, 无需单独Worker)
-#   cd web && npm run dev     # 前端
+#   python -m apps.worker.runner   # 入库worker(WP-03起独立进程: 认领indexing_jobs任务, 租约+重试)
+#   python -m apps.api.main        # 后端 (:8000; 等价 deeprag worker 起worker)
+#   cd web && npm run dev          # 前端
 ```
 
+> **WP-03(20261223)行为变化**：上传确认只落 PENDING 入库任务，由独立 worker 进程认领执行——**必须同时启动 worker**（`start.sh` 已包含；Docker 全栈自带 `worker` 服务），否则文档会停在 PENDING 不入库。入库失败的任务经指数退避自动重试（默认 3 次），超限置 FAILED，可在知识库页对失败文档点「重新入库」，或调 `POST /api/v1/documents/{id}/retry`。
+
+
 两种方式入口都是 **http://localhost:5173**；API 文档在 http://localhost:8000/docs 。
+
+#### 生产/公网自托管边界（1.0）
+
+- **凭据**：compose 里的 `deeprag_dev`/`root` 是开发默认值，**公网部署必须改**（compose env 或外部 MySQL）；`JWT_SECRET` 未配置 API 直接拒绝启动（已 fail-fast），不要用示例值上线。
+- **暴露面**：`docker-compose.full.yml` 的 MySQL/Redis/Qdrant **不再向宿主机/局域网发布端口**（20261223 起，仅内部网络；排障用 `docker compose exec`）。开发 compose（`docker-compose.yml`）的数据端口只绑 `127.0.0.1`。
+- **数据库/Redis/Qdrant 生产化**：公网全栈默认仍是 local 对象存储 + 可 seed 的快速体验路径；正式部署建议外部托管数据库、关闭 `SEED_DEMO`、改掉全部默认口令后再暴露 API/web。
+- **限流边界**：查询频率/日预算（WP-06）是**进程内**实现（1.0 单实例语义）；多副本部署需自换 Redis 计数后端，否则配额各自独立计。
+- **升级/迁移**：`deeprag init-db` 幂等（建表 + 迁移 001~003 按序应用，`schema_migrations` 表记录）；API 启动也会自动应用未执行的迁移（多副本由命名锁串行）。升级前请备份 MySQL（`mysqldump`）——迁移只前滚，不自动回滚。
 
 > .env 默认按"宿主机起 API"方式配置（localhost + compose 同款密码 `deeprag_dev`）；若 API 也跑在容器里，把 host 改回服务名 `mysql` / `redis` / `http://qdrant`（docker-compose.full.yml 已自动处理）。
 
@@ -193,7 +205,7 @@ curl -X POST http://localhost:8000/api/v1/query \
 **宿主机开发模式**——`docker compose up -d` 起依赖、API 跑在本机：
 
 ```bash
-uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v0.4.0"   # 免 clone
+uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.0"   # 免 clone
 # 或在仓库目录: pip install -e ".[mcp]"
 ```
 
@@ -243,7 +255,7 @@ uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v0.4.0"   
 
 **golden v4/v5 更新**（口径与 v3 不混用，详见 [baseline.md](docs/trials/baseline.md)）：
 v4（100问×48文档+18不可答）控制组 judge_answer **0.894**、诚实降级 **18/18**、kb 首查 p50 9.9s；
-v5（v4 + 20 个带指代的多轮问 = 120问）多轮 judge_answer **0.950**、不可答重验 18/18。
+v5（v4 + 20 个带指代的多轮问 = 120问）多轮 judge_answer **0.950**、不可答重验 18/18。**（历史口径数字：在旧 token 估算下测得；其后有 token 估算校准/kb 截断 600/plan 并行三项运行时变化，待重跑对照确认，见下方待决策项。）**
 另有 reranker A/B 定论入档：Qwen3-Reranker-4B 检索召回更优但击穿拒答防线（18/18→17/18），最终采用「Qwen 排序 + bge 分数拒答门控」双模型集成（可选开，默认关）。
 
 复现评测：
@@ -339,7 +351,7 @@ DeepRAG/
 - [ ] **待决策：LongBench 摘要类处理**（全量跑前置）——4 个摘要类数据集占 34% 题量 / ~52% LLM 费用，且与"精排 top-5 证据供给"结构性不匹配（kb_grounded 11/60）：提高上下文预算 / map-reduce / 标注已知弱项只跑问答类，三选一
 - [ ] 精排侧优化：剩余口语问缺口已定位为 cross-encoder 打分瓶颈（文档在候选池但得分<0.30）→ 本地 reranker / 分问阈值校准
 - [ ] 长期记忆质量 A/B 重评（代码保留，默认关断）
-- [x] 英文界面 (i18n)（20261207，社区 PR #9：零依赖双语字典，默认中文不变）
+- [x] 英文界面 (i18n)（20261207，社区 PR #9：零依赖双语字典；**口径修正**：初始语言按浏览器 `navigator.language` 选择，未匹配时回退中文——并非无条件默认中文）
 - [ ] LongBench 全量结果并写入 README（跑批器已就绪；前置见上方"摘要类处理"待决策项）
 
 ## 📚 文档

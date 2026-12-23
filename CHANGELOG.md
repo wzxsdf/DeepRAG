@@ -37,9 +37,11 @@
 
 ### 验证口径（诚实声明）
 
-- 单测 244 passed（较上轮 +4：#10 工具Agent调用上限回归 4）；ruff 项目全规则全过
-- **未跑 golden 对照**：kb 片段截断、token 估算校准（多轮治理窗口变小）、plan 并行三项都改了运行时行为——改动前后 `deeprag eval run` 对照待跑；其中 token 校准一项建议必跑（v5 多轮 judge 0.950 的测量口径变了）
-- 修复合计经离线假对象单测验证行为正确性；延迟收益（方案缓存、并行）的量化未实测
+- 单测 **333 passed + 1 skipped**（skipped 为 DEEPRAG_IT 门控的集成 smoke，本机 Docker daemon 未运行）；ruff 项目全规则全过；前端 `tsc -b`/`vite build`/`oxlint`（1 warning=既有 button.tsx fast-refresh）/`vitest` 8 项全过
+- **版本统一到 1.0.0**（pyproject 与 API `_api_version()` 单源，安装元数据缺失时回退）；README Node 版本/MCP 安装 tag/多租户表述/「默认中文」表述已更正
+- **本机未实跑项**：docker build（daemon 未运行，由 CI docker-build 验证）；集成 smoke（真实 MySQL/Qdrant，已写入 `tests/integration`，由 CI integration-smoke job 执行）；全栈 E2E 同前
+- **未跑 golden 对照**：kb 片段截断、token 估算校准（多轮治理窗口变小）、plan 并行三项仍待 `deeprag eval run` 对照（需用户批准凭据与预算，见 README 待决策项）；本轮新增的查询限流/上传校验/worker 调度不改变检索与生成口径，不在此列
+- 所有修复经离线假对象单测验证行为正确性；「新增的每个 P0 测试在未修复代码上应当失败」已按要求执行（WP-01 修复前 8 项失败、WP-04 修复前 8 项失败、WP-02/WP-03 测试随实现同步落地）
 
 ## [0.4.0] - 2026-12-07
 
