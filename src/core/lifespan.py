@@ -50,11 +50,32 @@ def _ensure_jwt_secret(s: Settings):
             "(生成: python -c \"import secrets; print(secrets.token_urlsafe(48))\")")
 
 
+_KNOWN_ENV_EXTRA = {"MYSQL_DATABASE", "MYSQL_DB", "DEEPRAG_ENV_FILE", "DEEPRAG_MCP_TOKEN"}  # 别名/子命令用键(字段名之外合法)
+
+
+def _warn_unknown_env():
+    """WP-08: Settings.extra='ignore'会静默吞掉拼写错误的配置键 — 启动时对本服务前缀的
+    未识别键告警(只提示不拒绝, 兼容存量.env; 系统变量与*_FILE类key不受影响)."""
+    import os
+
+    from src.core.logging import log
+    prefixes = ("MYSQL_", "REDIS_", "QDRANT_", "OSS_", "LOCAL_", "STORAGE_", "LITELLM_", "EMBEDDING_",
+                "TAVILY_", "CHAT_", "API_", "JWT_", "MCP_", "AUTH_", "SEED_", "QUERY_", "WORKER_",
+                "JOB_", "UPLOAD_", "DEEPRAG_", "MEMORY_", "LONGBENCH_")
+    known = {f.upper() for f in Settings.model_fields} | _KNOWN_ENV_EXTRA
+    unknown = sorted(k for k in os.environ
+                     if k.startswith(prefixes) and k not in known and not k.endswith("_FILE"))
+    if unknown:
+        log.warning("unknown_env_keys", keys=unknown,
+                    hint="这些键未被Settings识别(可能是拼写错误或已废弃), 请对照.env.example")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # ponytail: 启动建共享resources(mysql建池一次); 停止关池
     s = get_settings()
     _ensure_jwt_secret(s)
+    _warn_unknown_env()  # WP-08: 配置拼写错误可发现
     mysql = MySQLStore(cfg=s.mysql_cfg)
     await mysql.connect()
     # ponytail: 阶段4 — 启动收敛运行时DDL(users补name/password_hash列 + conversation_messages建表), 替代路由每次_ensure_*

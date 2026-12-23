@@ -88,3 +88,6 @@ models/
 
 # GUI测试截图(评估/回归验证的临时证据, 不入库)
 gui-test-screenshots/
+
+# WP-08: 锁文件生成的隔离venv(本地工具, 不入库)
+.venv-lock/

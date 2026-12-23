@@ -131,7 +131,20 @@ async def check_mysql(db, settings) -> Check:
             f"{target} 缺少生命周期列: {', '.join(missing_columns)}",
             "运行 deeprag init-db 补列",
         )
-    return Check("MySQL", True, f"{target} 已连接, {len(required_tables())} 张表齐全")
+    # WP-08: 版本化迁移待应用检查(doctor可发现schema落后于代码)
+    try:
+        from src.storage.migrations import pending_versions
+        pending = await pending_versions(db)
+        if pending:
+            return Check(
+                "MySQL",
+                False,
+                f"{target} 有未应用的迁移: {', '.join(pending)}",
+                "运行 deeprag init-db 应用迁移(API启动亦会自动应用)",
+            )
+    except Exception:
+        pass  # 迁移表不可用时由表齐检查兜底, 不重复报错
+    return Check("MySQL", True, f"{target} 已连接, {len(required_tables())} 张表齐全, 迁移已应用")
 
 
 # ---------------------------------------------------------------- Qdrant
