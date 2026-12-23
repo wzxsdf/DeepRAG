@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-from .protocol import ObjectMeta, PresignedUpload
+from .protocol import ObjectInspect, ObjectMeta, PresignedUpload
 
 # 允许经签名路由访问的key前缀(与OssStore实际使用的key布局一致; presign_upload只产raw/)
 ALLOWED_KEY_PREFIXES = ("raw/", "parsed/", "chunks/", "parent_chunks/")
@@ -81,6 +81,29 @@ class LocalObjectStore:
                 raise FileNotFoundError(key)
             return path.read_bytes()
         return await asyncio.to_thread(_get)
+
+    async def inspect(self, key: str) -> ObjectInspect | None:
+        """WP-02: 分块流式读一遍 → 大小/sha256/头部字节(不为校验整读进内存). 不存在→None."""
+        def _inspect() -> ObjectInspect | None:
+            path = self._resolve(key)
+            if not path.is_file():
+                return None
+            h = hashlib.sha256()
+            size = 0
+            head = b""
+            with path.open("rb") as f:
+                first = True
+                while True:
+                    block = f.read(1024 * 1024)
+                    if not block:
+                        break
+                    if first:
+                        head = block[:16]
+                        first = False
+                    h.update(block)
+                    size += len(block)
+            return ObjectInspect(size=size, sha256=h.hexdigest(), head=head)
+        return await asyncio.to_thread(_inspect)
 
     async def presign_get(self, key: str, expires: int | None = None) -> str:
         exp = int(time.time()) + (expires or self.expires)

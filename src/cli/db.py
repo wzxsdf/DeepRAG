@@ -61,7 +61,8 @@ def schema_statements() -> list[str]:
 async def init_db(mysql, log=None) -> dict[str, list[str]]:
     """对已连接的MySQLStore执行初始化。返回 {created, existing, altered, runtime, failed}(单测可断言)。
     log: 可选的进度回调(str → None); failed非空表示有非"已存在"类的错误。"""
-    out: dict[str, list[str]] = {"created": [], "existing": [], "altered": [], "runtime": [], "failed": []}
+    out: dict[str, list[str]] = {"created": [], "existing": [], "altered": [], "runtime": [],
+                                 "migrated": [], "failed": []}
     say = log or (lambda _msg: None)
     for stmt in schema_statements():
         index_m, table_m = _INDEX_RE.match(stmt), _TABLE_RE.match(stmt)
@@ -111,6 +112,10 @@ async def init_db(mysql, log=None) -> dict[str, list[str]]:
     for repo in (UserRepository, ConversationRepository, KBRepository, DocumentRepository):
         await repo(mysql).ensure_schema()
         out["runtime"].append(repo.__name__)
+
+    # WP-08: 版本化迁移(schema_migrations记录, 按序幂等) — 升级路径统一入口, 新装与存量库都跑
+    from src.storage.migrations import apply_pending_migrations
+    out["migrated"] = await apply_pending_migrations(mysql, log=say)
     return out
 
 

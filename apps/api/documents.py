@@ -1,6 +1,10 @@
 # ponytail: 文档上传/确认/列表/状态/删除. 删除=软删documents+物理清理Qdrant/OSS/子表(跨存储一致性). 经Repository
+# WP-02(20261223): 上传走票据 — presign校验KB可写+大小+PDF类型并落upload_tickets(绑定user/kb/key);
+# confirm凭upload_id校验归属/过期/对象存在/实际大小/SHA-256/PDF魔数, 原子claim保幂等(重放返回同一doc).
+# 裸oss_key不再是授权凭据(key泄露也无法跨用户确认); 所有失败统一4xx不泄露他户对象存在性.
 import os
 import uuid
+from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
@@ -17,9 +21,28 @@ from src.storage.repositories import (
     DocumentVersionRepository,
     IndexingJobRepository,
     KBRepository,
+    UploadTicketRepository,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["documents"])
+
+_PDF_MAGIC = b"%PDF-"
+
+
+def _ticket_expired(ticket: dict) -> bool:
+    """票据过期判断: 票据expires_at由MySQL NOW()生成(服务器本地时间), 对比本地naive now.
+    兼容datetime对象与ISO字符串(Fake/真实MySQL两种返回形态)."""
+    exp = ticket.get("expires_at")
+    if not exp:
+        return False
+    if isinstance(exp, str):
+        try:
+            exp = datetime.fromisoformat(exp)
+        except ValueError:
+            return False
+    if exp.tzinfo is not None:
+        exp = exp.astimezone().replace(tzinfo=None)
+    return exp <= datetime.now()
 
 
 async def purge_document(document_id: str, user_id: str, mysql: MySQLStore, oss: OssStore,
@@ -49,20 +72,19 @@ async def purge_document(document_id: str, user_id: str, mysql: MySQLStore, oss:
 class PresignRequest(BaseModel):
     filename: str
     file_size: int
-    content_type: str = "application/pdf"
+    kb_id: str  # WP-02: presign即绑定目标库(公共库/非owner在presign就被拒, 不再等到confirm)
 
 
 class PresignResponse(BaseModel):
+    upload_id: str  # WP-02: 票据id — confirm凭它, 不再收裸oss_key
     upload_url: str
     oss_key: str
     headers: dict
+    expires_in: int  # 票据/上传URL有效秒数
 
 
 class ConfirmUploadRequest(BaseModel):
-    oss_key: str
-    title: str
-    kb_id: str = "default"
-    file_size: int
+    upload_id: str  # WP-02: 票据id替代裸oss_key/kb_id/file_size(均在票据里, 服务端权威)
     sha256: str
 
 
@@ -72,42 +94,112 @@ class DocumentResponse(BaseModel):
     status: str
 
 
+def _validate_pdf_upload(filename: str, file_size: int, max_mb: int) -> None:
+    """presign即校验(PDF-only/大小上限), 无效请求不发票据不产生孤儿对象."""
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(400, "仅支持PDF文档")
+    if file_size <= 0:
+        raise HTTPException(400, "文件大小非法")
+    if file_size > max_mb * 1024 * 1024:
+        raise HTTPException(413, f"文件超过上限{max_mb}MB")
+
+
 @router.post("/uploads/presign")
 async def presign_upload(req: PresignRequest, user: dict = Depends(get_current_user),
-                         oss: OssStore = Depends(get_oss)) -> PresignResponse:
-    """生成OSS预签名上传URL"""
-    version_id = str(uuid.uuid4())
-    # ponytail: OSS key仅ASCII(version_id+扩展名), 规避中文/全角文件名presigned PUT时URL重编码与签名失配(403)
-    ext = os.path.splitext(req.filename)[1] or ".pdf"
-    if not ext.isascii():
-        ext = ".pdf"
-    oss_key = f"raw/{version_id}/{version_id}{ext}"
-    presign = await oss.presign_upload(oss_key, expires=3600)
-    return PresignResponse(upload_url=presign.url, oss_key=presign.key, headers=presign.headers)
+                         oss: OssStore = Depends(get_oss),
+                         mysql: MySQLStore = Depends(get_mysql)) -> PresignResponse:
+    """生成预签名上传URL并落上传票据(WP-02): 校验KB可写(WP-01公共库403)+PDF-only+大小上限."""
+    from src.core.config import get_settings
+    s = get_settings()
+    _validate_pdf_upload(req.filename, req.file_size, s.upload_max_mb)
+    kb = ensure_kb_writable(await KBRepository(mysql).get(req.kb_id), user["user_id"])
+    if kb.status in ("DELETING", "DELETED"):
+        raise HTTPException(409, "知识库正在删除或已删除, 无法上传")
+    # ponytail: 对象key仅ASCII(upload_id+固定.pdf), 规避中文文件名presigned PUT时URL重编码与签名失配(403)
+    upload_id = str(uuid.uuid4())
+    oss_key = f"raw/{upload_id}/{upload_id}.pdf"
+    presign = await oss.presign_upload(oss_key, expires=s.upload_ticket_ttl_minutes * 60)
+    await UploadTicketRepository(mysql).create(
+        upload_id, user["user_id"], req.kb_id, os.path.splitext(req.filename)[0] or req.filename,
+        oss_key, req.file_size, s.upload_ticket_ttl_minutes)
+    return PresignResponse(upload_id=upload_id, upload_url=presign.url, oss_key=presign.key,
+                           headers=presign.headers, expires_in=s.upload_ticket_ttl_minutes * 60)
 
 
 @router.post("/documents/confirm")
 async def confirm_upload(req: ConfirmUploadRequest, background_tasks: BackgroundTasks,
                          user=Depends(get_current_user),
-                         mysql: MySQLStore = Depends(get_mysql)) -> DocumentResponse:
-    """确认上传,触发入库. 校验KB可写(WP-01: 公共库只读→403; 非DELETING/DELETED, 并发保护). 私有库仅owner可传."""
-    document_id = str(uuid.uuid4())
-    version_id = str(uuid.uuid4())
-    job_id = str(uuid.uuid4())
-    # ponytail: 并发保护 — KB正在删除/已删除则拒绝上传(409)
-    kb = ensure_kb_writable(await KBRepository(mysql).get(req.kb_id), user["user_id"])
-    if not kb:
-        raise HTTPException(404, "知识库不存在")
+                         mysql: MySQLStore = Depends(get_mysql),
+                         oss: OssStore = Depends(get_oss)) -> DocumentResponse:
+    """确认上传,触发入库(WP-02): 凭票据校验归属/过期→KB可写(WP-01: 公共库403/并发删除409)→
+    对象存在/实际大小/SHA-256/PDF魔数→原子claim(幂等, 重放返回同一doc/version/job)→建档入队.
+    所有失败统一4xx, 不泄露其他用户的对象/票据存在性."""
+    tickets = UploadTicketRepository(mysql)
+    ticket = await tickets.get(req.upload_id)
+    if not ticket or ticket["user_id"] != user["user_id"]:
+        raise HTTPException(404, "上传票据不存在")  # 非本人票据与不存在同文案(不泄露存在性)
+    if ticket["status"] == "CONFIRMED":
+        return await _idempotent_confirm_response(ticket, mysql)  # 幂等: 重复提交返回同一结果
+    if ticket["status"] in ("EXPIRED", "FAILED"):
+        raise HTTPException(410, "上传票据已过期或已失败, 请重新上传")
+    if ticket["status"] != "PENDING":
+        raise HTTPException(409, "上传票据状态异常, 请重新上传")
+    if _ticket_expired(ticket):
+        raise HTTPException(410, "上传票据已过期, 请重新上传")  # PENDING但过期(清理循环还没跑到)
+    # 并发保护 — KB正在删除/已删除则拒绝(409); WP-01: 公共库只读403/非owner 403
+    kb = ensure_kb_writable(await KBRepository(mysql).get(ticket["kb_id"]), user["user_id"])
     if kb.status in ("DELETING", "DELETED"):
         raise HTTPException(409, "知识库正在删除或已删除, 无法上传")
-    await DocumentRepository(mysql).create(document_id, req.kb_id, req.title)
-    await DocumentVersionRepository(mysql).create(version_id, document_id, req.oss_key, req.file_size, req.sha256)
-    await IndexingJobRepository(mysql).create(job_id, version_id)
+    # 实际校验对象: 存在/大小/SHA-256/PDF魔数 — 不信客户端申报(单次流式读, 不为校验复制多份)
+    info = await oss.inspect(ticket["oss_key"])
+    if info is None:
+        raise HTTPException(400, "上传对象不存在, 请完成上传后再确认")
+    if info.size != ticket["file_size"]:
+        raise HTTPException(400, f"文件大小与申报不符(实际{info.size}字节, 申报{ticket['file_size']}字节)")
+    if not req.sha256 or not req.sha256.lower() == info.sha256.lower():
+        raise HTTPException(400, "文件SHA-256校验失败(上传不完整或文件被改动)")
+    if info.head[:5] != _PDF_MAGIC:
+        raise HTTPException(400, "文件内容非PDF(仅按内容校验, 不信任Content-Type)")
+
+    document_id, version_id, job_id = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    # WP-02幂等: 原子claim(PENDING→CONFIRMED绑定id), 并发/重放只有一个赢家
+    if not await tickets.claim(req.upload_id, user["user_id"], document_id, version_id, job_id):
+        ticket = await tickets.get(req.upload_id)  # 并发对手已确认 → 幂等返回其结果
+        if ticket and ticket["status"] == "CONFIRMED":
+            return await _idempotent_confirm_response(ticket, mysql)
+        raise HTTPException(409, "上传确认冲突, 请重试")
+    try:
+        await DocumentRepository(mysql).create(document_id, ticket["kb_id"], ticket["title"])
+        await DocumentVersionRepository(mysql).create(version_id, document_id, ticket["oss_key"],
+                                                      ticket["file_size"], info.sha256)
+        await IndexingJobRepository(mysql).create(job_id, version_id)
+    except Exception:
+        await tickets.mark_failed(req.upload_id, "建档失败")  # 票据置FAILED, 用户可重传; 孤儿对象由清理循环回收
+        raise
     from apps.worker.ingestion import ingest_document
     # ponytail: 传document_id入库→写Qdrant payload真document_id(修原document_id=version_id的bug)
-    background_tasks.add_task(ingest_document, version_id, req.oss_key, req.kb_id, document_id,
+    background_tasks.add_task(ingest_document, version_id, ticket["oss_key"], ticket["kb_id"], document_id,
                               user.get("tenant_id", "default"))
     return DocumentResponse(document_id=document_id, version_id=version_id, status="PENDING")
+
+
+async def _idempotent_confirm_response(ticket: dict, mysql: MySQLStore) -> DocumentResponse:
+    """已确认票据的幂等回放: 返回首次绑定的doc/version(状态取文档实际值, 不伪造PENDING)."""
+    d = await DocumentRepository(mysql).get_detail(ticket["document_id"])
+    return DocumentResponse(document_id=ticket["document_id"], version_id=ticket["version_id"],
+                            status=d.status if d else "PENDING")
+
+
+async def cleanup_expired_uploads(mysql: MySQLStore, oss: OssStore, limit: int = 100) -> int:
+    """WP-02孤儿补偿: 过期PENDING票据置EXPIRED并删除其半传对象(失败上传不留永久孤儿)."""
+    from src.core.logging import log
+    rows = await UploadTicketRepository(mysql).collect_expired(limit)
+    for r in rows:
+        try:
+            await oss.delete(r["oss_key"])
+        except Exception as e:  # 清理失败不影响主流程(下轮再试; 票据已EXPIRED不会重复确认)
+            log.warning("upload_cleanup_object_failed", key=r["oss_key"], error=type(e).__name__)
+    return len(rows)
 
 
 @router.get("/documents")

@@ -82,6 +82,12 @@ class Settings(BaseSettings):
     local_storage_base_url: str = "http://localhost:8000"
     # local后端: 单文件上传上限MB
     local_upload_max_mb: int = 100
+    # WP-02: 上传统一上限MB(presign即校验, 所有存储后端一致; PDF-only由路由强制)
+    upload_max_mb: int = 100
+    # WP-02: 上传票据有效期分钟(presign→PUT→confirm须在此窗口内完成, 超时票据作废)
+    upload_ticket_ttl_minutes: int = 60
+    # WP-02: 过期票据/孤儿对象清理循环间隔秒(0=关闭清理)
+    upload_cleanup_interval_seconds: int = 600
 
     # --- 演示语料(20261204: 首启自动灌入golden语料到default库, 让用户上传前就能看到CRAG全过程) ---
     seed_demo: bool = False

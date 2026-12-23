@@ -160,12 +160,13 @@ export default function KnowledgeBase() {
       const file = list[i]
       const task = tasks[i]
       try {
-        const presign = await docApi.presign(file.name, file.size)
+        // WP-02: presign绑定kb+用户(票据), confirm凭upload_id(服务端校验对象实际大小/SHA/PDF魔数)
+        const presign = await docApi.presign(file.name, file.size, selectedKb)
         await putWithProgress(presign.upload_url, await file.arrayBuffer(), presign.headers,
           (pct) => patchTask(task.id, { progress: pct }))
         patchTask(task.id, { status: "confirming" })
         const hash = await sha256(file)
-        await docApi.confirm({ oss_key: presign.oss_key, title: file.name, file_size: file.size, sha256: hash, kb_id: selectedKb })
+        await docApi.confirm({ upload_id: presign.upload_id, sha256: hash })
         patchTask(task.id, { status: "done", progress: 100 })
         qc.invalidateQueries({ queryKey: ["docs", selectedKb] })
         qc.invalidateQueries({ queryKey: ["kbs"] })

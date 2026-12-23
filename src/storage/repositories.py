@@ -430,3 +430,45 @@ class ConversationRepository:
     async def count_messages(self) -> int:
         r = await self._m.fetchrow("SELECT COUNT(*) AS c FROM conversation_messages")
         return (r or {}).get("c", 0)
+
+
+class UploadTicketRepository:
+    """WP-02: 上传票据 — presign绑定user/kb/key/大小/过期, confirm凭票校验;
+    裸oss_key不再是授权凭据(key泄露也无法跨用户确认). 首次confirm原子claim绑定doc/version/job id,
+    重复提交返回同一结果(幂等)."""
+
+    def __init__(self, mysql: MySQLStore):
+        self._m = mysql
+
+    async def create(self, upload_id: str, user_id: str, kb_id: str, title: str,
+                     oss_key: str, file_size: int, ttl_minutes: int):
+        await self._m.execute(
+            "INSERT INTO upload_tickets (id, user_id, kb_id, title, oss_key, file_size, status, expires_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,'PENDING', DATE_ADD(NOW(), INTERVAL %s MINUTE))",
+            upload_id, user_id, kb_id, title, oss_key, file_size, ttl_minutes)
+
+    async def get(self, upload_id: str) -> dict | None:
+        r = await self._m.fetchrow("SELECT * FROM upload_tickets WHERE id=%s", upload_id)
+        return dict(r) if r else None
+
+    async def claim(self, upload_id: str, user_id: str, document_id: str, version_id: str, job_id: str) -> bool:
+        """原子认领(PENDING→CONFIRMED并绑定id): 并发两confirm只有一个rowcount=1; 过期票不可认领."""
+        rowcount = await self._m.execute(
+            "UPDATE upload_tickets SET status='CONFIRMED', document_id=%s, version_id=%s, job_id=%s, "
+            "confirmed_at=NOW() WHERE id=%s AND user_id=%s AND status='PENDING' AND expires_at > NOW()",
+            document_id, version_id, job_id, upload_id, user_id)
+        return rowcount == 1
+
+    async def mark_failed(self, upload_id: str, error: str):
+        await self._m.execute(
+            "UPDATE upload_tickets SET status='FAILED', error_msg=%s "
+            "WHERE id=%s AND status IN ('PENDING','CONFIRMED')", error[:2000], upload_id)
+
+    async def collect_expired(self, limit: int = 100) -> list[dict]:
+        """过期PENDING票据置EXPIRED并返回(供孤儿对象清理). 只动PENDING, 不碰已确认票."""
+        rows = await self._m.fetch(
+            "SELECT id, oss_key FROM upload_tickets "
+            "WHERE status='PENDING' AND expires_at <= NOW() LIMIT %s", limit)
+        for r in rows:
+            await self._m.execute("UPDATE upload_tickets SET status='EXPIRED' WHERE id=%s AND status='PENDING'", r["id"])
+        return rows

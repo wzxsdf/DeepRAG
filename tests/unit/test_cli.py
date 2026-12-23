@@ -24,6 +24,7 @@ class FakeMySQL:
         self.columns = set(existing_columns)
         self.indexes = set(existing_indexes)
         self.fail = tuple(fail)
+        self.migrations_applied: list[str] = []
 
     async def execute(self, sql, *args):
         self.executed.append(sql)
@@ -32,6 +33,8 @@ class FakeMySQL:
         index_m = cli_db._INDEX_RE.match(sql)
         alter_m = re.match(r"ALTER TABLE `?(\w+)`? ADD COLUMN (\w+)", sql)
         table_m = cli_db._TABLE_RE.match(sql)
+        if sql.startswith("INSERT INTO schema_migrations"):
+            self.migrations_applied.append(args[0])
         if index_m:
             name, table = index_m.groups()
             if name in self.indexes:
@@ -46,10 +49,18 @@ class FakeMySQL:
                 m = re.match(r"\s*`?(\w+)`?\s+(VARCHAR|CHAR|INT|BIGINT|TIMESTAMP|JSON|TEXT)", line, re.I)
                 if m:
                     self.columns.add(f"{table}.{m.group(1)}")
+
+    async def fetchrow(self, sql, *args):
+        if "GET_LOCK" in sql:
+            return {"ok": 1}  # 迁移锁总是拿到(单副本语义)
+        return None
+
     async def fetch(self, sql, *args):
         if sql.startswith("SHOW TABLES LIKE"):
             exists = args[0] in self.tables or any(c.startswith(args[0] + ".") for c in self.columns)
             return [{"Tables_in_x": args[0]}] if exists else []
+        if sql.startswith("SELECT version FROM schema_migrations"):
+            return [{"version": v} for v in self.migrations_applied]
         if sql.startswith("SHOW COLUMNS FROM") and "LIKE" in sql:
             table = re.search(r"FROM `(\w+)`", sql).group(1)
             return [{"Field": args[0]}] if f"{table}.{args[0]}" in self.columns else []
@@ -98,7 +109,7 @@ def test_real_schema_splits_into_intact_statements():
     stmts = cli_db.schema_statements()
     tables = [s for s in stmts if s.upper().startswith("CREATE TABLE")]
     indexes = [s for s in stmts if s.upper().startswith("CREATE INDEX")]
-    assert (len(tables), len(indexes)) == (10, 9)
+    assert (len(tables), len(indexes)) == (11, 9)  # WP-02: +upload_tickets
     assert all("--" not in s for s in stmts)
     # 回归: 注释"运行时主用表; 20261204自包含化"曾把这张表的CREATE从中间切开
     conv = next(s for s in tables if "conversation_messages (" in s)
@@ -108,20 +119,22 @@ def test_real_schema_splits_into_intact_statements():
 def test_init_db_on_fresh_database_creates_everything():
     mysql = FakeMySQL()
     result = _run(cli_db.init_db(mysql))
-    assert len(result["created"]) == 19 and not result["existing"] and not result["altered"]
+    assert len(result["created"]) == 20 and not result["existing"] and not result["altered"]
     assert not result["failed"]
     assert result["runtime"] == ["UserRepository", "ConversationRepository", "KBRepository",
                                  "DocumentRepository"]
     assert "conversation_messages" in mysql.tables and "idx_conv_user" in mysql.indexes
+    assert result["migrated"] == ["001"], "WP-08: 迁移001(票据表)必须记录为已应用"
 
 
 def test_init_db_is_idempotent():
     mysql = FakeMySQL()
     first = _run(cli_db.init_db(mysql))
     second = _run(cli_db.init_db(mysql))
-    assert len(first["created"]) == 19
-    assert second["created"] == [] and len(second["existing"]) == 19
+    assert len(first["created"]) == 20
+    assert second["created"] == [] and len(second["existing"]) == 20
     assert second["altered"] == [] and second["failed"] == []
+    assert second["migrated"] == [], "已应用的迁移不得重复执行"
 
 
 def test_init_db_patches_existing_tables_and_missing_indexes():

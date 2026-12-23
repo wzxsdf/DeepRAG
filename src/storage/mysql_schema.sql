@@ -83,6 +83,27 @@ CREATE TABLE IF NOT EXISTS indexing_jobs (
     FOREIGN KEY (version_id) REFERENCES document_versions(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 上传票据(WP-02, 20261223): presign绑定user/kb/key/大小, confirm凭票校验(归属/过期/幂等),
+-- 不再把裸oss_key当授权凭据. 存量库由迁移001补建(src/storage/migrations.py).
+CREATE TABLE IF NOT EXISTS upload_tickets (
+    id VARCHAR(50) PRIMARY KEY,
+    user_id VARCHAR(50) NOT NULL,
+    kb_id VARCHAR(50) NOT NULL,
+    title VARCHAR(200) NOT NULL,
+    oss_key VARCHAR(500) NOT NULL,
+    file_size BIGINT NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'PENDING',  -- PENDING/CONFIRMED/EXPIRED/FAILED
+    document_id VARCHAR(50) NULL,                    -- 首次confirm时绑定(幂等回放返回同一结果)
+    version_id VARCHAR(50) NULL,
+    job_id VARCHAR(50) NULL,
+    error_msg TEXT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    expires_at DATETIME NOT NULL,
+    confirmed_at DATETIME NULL,
+    INDEX idx_ut_user (user_id, status),
+    INDEX idx_ut_expires (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- 会话与消息
 CREATE TABLE IF NOT EXISTS conversations (
     id VARCHAR(50) PRIMARY KEY,

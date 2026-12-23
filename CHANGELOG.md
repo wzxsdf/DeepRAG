@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **上传/确认接口改造为票据制（WP-02，**API 兼容性变化**）**：`POST /uploads/presign` 现要求 `kb_id`（presign 即校验目标库可写 + PDF-only + 大小上限并落 `upload_tickets` 表），返回 `upload_id`；`POST /documents/confirm` 改收 `{upload_id, sha256}`——裸 `oss_key`/`file_size`/`kb_id` 不再被接受，服务端流式校验对象存在/实际大小/SHA-256/PDF 魔数后原子认领票据，重复提交返回同一 `document_id/version_id`（幂等）。**动机**：基线 confirm 直接信任客户端申报，对象 key 泄露时他人可把该对象确认成自己的文档；大小/哈希/类型只是客户端声明。前端已同步；旧确认契约的调用方需迁移。新增配置 `UPLOAD_MAX_MB`（默认 100）、`UPLOAD_TICKET_TTL_MINUTES`（默认 60）、`UPLOAD_CLEANUP_INTERVAL_SECONDS`（默认 600，过期票据与半传孤儿对象周期清理，0 关闭）
+- **新增版本化数据库迁移机制（WP-08 基础）**：`schema_migrations` 表记录已应用版本，`src/storage/migrations.py` 按序幂等应用（`GET_LOCK` 串行化多副本并发 DDL）；`deeprag init-db` 与 API lifespan 都会执行。迁移 001 建 `upload_tickets`（新装由 `mysql_schema.sql` 一次到位，存量库由迁移补建）
+
 ### Fixed
 
 - **公共知识库只读（1.0 边界决定）**：基线 `ensure_kb_writable` 是 `ensure_kb_readable` 的别名，公共库（`owner_id IS NULL`，含 seed 的 `default`）任何登录用户都能改名、删除、上传、删文档；确认上传与删除文档甚至误用了可读校验。现所有 HTTP 写入口统一走收紧后的 `ensure_kb_writable`（公共库 403、私有库仅 owner），seed 等内部写入仍经 Repository 不受影响。`GET /kbs` 新增 `can_write` 字段，前端对公共库隐藏改名/删除/上传/删文档控件并把上传区替换为「先建私有库」引导（后端仍是安全边界）。**行为变化**：此前依赖「登录即可写公共库」的流程需改为建私有库；若产品要求所有登录用户可编辑公共库，需引入管理员/RBAC 后另行决策

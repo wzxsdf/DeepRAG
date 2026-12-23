@@ -10,9 +10,11 @@ export interface DocItem {
 }
 
 export interface PresignResp {
+  upload_id: string // WP-02: 票据id, confirm凭它(裸oss_key不再是授权凭据)
   upload_url: string
   oss_key: string
   headers: Record<string, string>
+  expires_in: number
 }
 
 export const docApi = {
@@ -21,9 +23,9 @@ export const docApi = {
   get: (id: string) => client.get(`/documents/${id}`).then((r) => r.data),
   preview: (id: string) => client.get<{ url: string }>(`/documents/${id}/preview`).then((r) => r.data),
   remove: (id: string) => client.delete(`/documents/${id}`).then((r) => r.data),
-  presign: (filename: string, file_size: number) =>
-    client.post<PresignResp>("/uploads/presign", { filename, file_size }).then((r) => r.data),
-  confirm: (data: { oss_key: string; title: string; file_size: number; sha256: string; kb_id: string }) =>
+  presign: (filename: string, file_size: number, kb_id: string) =>
+    client.post<PresignResp>("/uploads/presign", { filename, file_size, kb_id }).then((r) => r.data),
+  confirm: (data: { upload_id: string; sha256: string }) =>
     client.post("/documents/confirm", data).then((r) => r.data),
 }
 

@@ -8,7 +8,7 @@ import oss2
 
 from src.core.config import OSSCfg
 
-from .protocol import ObjectMeta, ObjectStore, PresignedUpload
+from .protocol import ObjectInspect, ObjectMeta, ObjectStore, PresignedUpload
 
 
 class OssStore(ObjectStore):
@@ -40,6 +40,34 @@ class OssStore(ObjectStore):
 
     async def get(self, key: str) -> bytes:
         return await asyncio.to_thread(lambda: self.bucket.get_object(key).read())
+
+    async def inspect(self, key: str) -> ObjectInspect | None:
+        """WP-02: 流式分块读对象 → 大小/sha256/头部字节(oss2流读, 不整包进内存). 不存在→None."""
+        import hashlib as _hashlib
+
+        def _inspect() -> ObjectInspect | None:
+            try:
+                stream = self.bucket.get_object(key)
+            except oss2.exceptions.NoSuchKey:
+                return None
+            h = _hashlib.sha256()
+            size = 0
+            head = b""
+            first = True
+            try:
+                while True:
+                    block = stream.read(1024 * 1024)
+                    if not block:
+                        break
+                    if first:
+                        head = block[:16]
+                        first = False
+                    h.update(block)
+                    size += len(block)
+            finally:
+                stream.close()
+            return ObjectInspect(size=size, sha256=h.hexdigest(), head=head)
+        return await asyncio.to_thread(_inspect)
 
     async def presign_get(self, key: str, expires: int = 3600) -> str:
         # ponytail: 预签名GET URL, 供前端文档预览(原PDF在线查看) (本地签名, 无网络IO)

@@ -47,6 +47,13 @@ class ObjectMeta:
     etag: str | None = None
 
 @dataclass
+class ObjectInspect:
+    """对象校验信息(WP-02): 流式一遍读完得到大小/sha256/头部字节, 不为校验把大文件复制多份"""
+    size: int
+    sha256: str
+    head: bytes  # 前16字节(PDF魔数=%PDF-)
+
+@dataclass
 class PresignedUpload:
     """预签名上传信息"""
     url: str
@@ -74,4 +81,8 @@ class ObjectStore(Protocol):
 
     async def get(self, key: str) -> bytes:
         """获取对象"""
+        ...
+
+    async def inspect(self, key: str) -> ObjectInspect | None:
+        """流式校验对象(WP-02): 返回大小/sha256/头部字节; 不存在→None"""
         ...

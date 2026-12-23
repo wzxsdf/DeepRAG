@@ -62,6 +62,9 @@ async def lifespan(app: FastAPI):
     await ConversationRepository(mysql).ensure_schema()
     await KBRepository(mysql).ensure_schema()  # P3: knowledge_bases补owner_id列(幂等)
     await DocumentRepository(mysql).ensure_schema()  # 架构优化③: documents/versions/chunks幂等补索引
+    # WP-08: 版本化迁移(schema_migrations记录, GET_LOCK串行) — 升级路径统一入口
+    from src.storage.migrations import apply_pending_migrations
+    await apply_pending_migrations(mysql)
     qdrant = QdrantWriter(cfg=s.qdrant_cfg)
     oss = build_object_store(s)  # ponytail: 按STORAGE_BACKEND装配(oss|local), 不再硬绑OssStore
     gateway = get_gateway()  # ponytail: 阶段2 — 启动触发ModelGateway初始化(缓存预热+langfuse handler+日志), 与agents/llm.py共用单例
@@ -92,6 +95,10 @@ async def lifespan(app: FastAPI):
     seed_task = None
     if s.seed_demo:
         seed_task = asyncio.create_task(_seed_demo_task(mysql, qdrant, oss, s))
+    # WP-02: 过期票据/半传孤儿对象周期清理(0=关闭)
+    cleanup_task = None
+    if s.upload_cleanup_interval_seconds > 0:
+        cleanup_task = asyncio.create_task(_upload_cleanup_loop(mysql, oss, s.upload_cleanup_interval_seconds))
     app.state.resources = AppResources(
         settings=s, mysql=mysql, qdrant=qdrant, oss=oss, gateway=gateway,
         retriever=retriever, graph=build_graph(retriever, memory_store=long_term_store, fact_store=fact_store,
@@ -102,6 +109,8 @@ async def lifespan(app: FastAPI):
     yield
     if seed_task is not None:
         seed_task.cancel()  # ponytail: 关停演示语料灌入(未完成即停)
+    if cleanup_task is not None:
+        cleanup_task.cancel()  # WP-02: 关停上传孤儿清理
     if consolidate_task is not None:
         consolidate_task.cancel()  # ponytail: 关停后台整合任务
     if write_task is not None:
@@ -119,6 +128,19 @@ async def _seed_demo_task(mysql, qdrant, oss, settings: Settings):
         raise
     except Exception as e:
         log.warning("seed_demo_failed", error=type(e).__name__, msg=str(e))
+
+
+async def _upload_cleanup_loop(mysql, oss, interval: int):
+    """WP-02: 周期清理过期上传票据+半传孤儿对象. 异常不退出(持续运行)."""
+    from apps.api.documents import cleanup_expired_uploads
+    from src.core.logging import log
+    await asyncio.sleep(interval)  # 启动先等一轮(避免启动即跑)
+    while True:
+        try:
+            await cleanup_expired_uploads(mysql, oss)
+        except Exception as e:
+            log.warning("upload_cleanup_loop_error", error=type(e).__name__, msg=str(e))
+        await asyncio.sleep(interval)
 
 
 async def _write_consume_loop(queue, writer, interval: int):

@@ -2,8 +2,10 @@
 # v1无管理员角色, 公共/seed数据的写入走Repository(不经HTTP路由); 所有HTTP写入口统一走 ensure_kb_writable.
 # 后端是安全边界, 前端仅按 can_write 隐藏/禁用控件.
 
+from types import SimpleNamespace
+
 import pytest
-from fastapi import BackgroundTasks, HTTPException
+from fastapi import HTTPException
 
 from apps.api.access import ensure_kb_readable, ensure_kb_writable
 from src.domain.models import KnowledgeBase
@@ -53,6 +55,7 @@ class FakeMySQL:
         self._rows = rows or []
         self._row_queue = list(row_queue or [])
         self.executes: list[str] = []
+        self.executed_args: list[tuple] = []
 
     async def fetchrow(self, sql, *args):
         if self._row_queue:
@@ -64,11 +67,17 @@ class FakeMySQL:
 
     async def execute(self, sql, *args):
         self.executes.append(sql)
+        self.executed_args.append(args)
         return 1
 
     async def execute_transaction(self, statements):
         self.executes.extend(s for s, *_ in statements)
+        self.executed_args.extend(tuple(a) for _, *a in statements)
         return []
+
+    def all_args(self) -> tuple:
+        """flatten所有execute参数(断言绑定值用)."""
+        return tuple(a for args in self.executed_args for a in args)
 
 
 def _kb_row(owner_id, kb_id="kb1"):
@@ -148,26 +157,36 @@ async def test_delete_default_kb_403_unchanged():
 
 
 @pytest.mark.asyncio
-async def test_confirm_upload_to_public_kb_403():
-    from apps.api.documents import ConfirmUploadRequest, confirm_upload
+async def test_presign_to_public_kb_403():
+    """WP-02: presign即绑定目标库 — 公共库在上传起点就被拒(不再等到confirm)."""
+    from apps.api.documents import PresignRequest, presign_upload
+
+    class FakeOssPresign:
+        async def presign_upload(self, key, expires=3600):
+            return SimpleNamespace(url="http://x", key=key, headers={})
 
     user_b = {"user_id": "user_b", "tenant_id": "default"}
-    req = ConfirmUploadRequest(oss_key="raw/x/x.pdf", title="t", kb_id="public_kb",
-                               file_size=1, sha256="ab" * 32)
+    req = PresignRequest(filename="a.pdf", file_size=10, kb_id="public_kb")
     with pytest.raises(HTTPException) as ei:
-        await confirm_upload(req, BackgroundTasks(), user_b, FakeMySQL(row=_kb_row(None, "public_kb")))
+        await presign_upload(req, user_b, FakeOssPresign(), FakeMySQL(row=_kb_row(None, "public_kb")))
     assert ei.value.status_code == 403
 
 
 @pytest.mark.asyncio
-async def test_confirm_upload_private_kb_owner_ok():
-    from apps.api.documents import ConfirmUploadRequest, confirm_upload
+async def test_presign_private_kb_owner_ok_binds_ticket():
+    from apps.api.documents import PresignRequest, presign_upload
+
+    class FakeOssPresign:
+        async def presign_upload(self, key, expires=3600):
+            return SimpleNamespace(url="http://x", key=key, headers={})
 
     user_a = {"user_id": "user_a", "tenant_id": "default"}
-    req = ConfirmUploadRequest(oss_key="raw/x/x.pdf", title="t", kb_id="kb1",
-                               file_size=1, sha256="ab" * 32)
-    r = await confirm_upload(req, BackgroundTasks(), user_a, FakeMySQL(row=_kb_row("user_a")))
-    assert r.status == "PENDING" and r.document_id and r.version_id
+    m = FakeMySQL(row=_kb_row("user_a"))
+    r = await presign_upload(PresignRequest(filename="报告.pdf", file_size=10, kb_id="kb1"),
+                             user_a, FakeOssPresign(), m)
+    assert r.upload_id and r.upload_url and r.oss_key.endswith(".pdf")
+    assert any("INSERT INTO upload_tickets" in s for s in m.executes)
+    assert "user_a" in m.all_args() and 10 in m.all_args(), "票据必须绑定user与申报大小"
 
 
 @pytest.mark.asyncio
