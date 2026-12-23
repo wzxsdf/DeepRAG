@@ -1,5 +1,6 @@
-# CI: 离线正确性兜底(E9/F运行时错误lint + 单元回归)。
-# 集成脚本(scripts/test_*.py)依赖真实服务(MySQL/Redis/Qdrant/OSS/LLM), 不进CI, 走本地/环境内人工执行。
+# CI: 离线正确性兜底(E9/F运行时错误lint + 单元回归) + Windows跨平台不回归(WP-09)
+#     + 前端lint/vitest + 关键路径集成smoke(真实MySQL/Qdrant services, 假LLM不花钱) + Docker可构建.
+# 集成脚本(scripts/test_*.py)依赖真实服务全栈+LLM端点, 仍走本地/环境内人工执行。
 name: ci
 
 on:
@@ -22,13 +23,14 @@ jobs:
       # 20261126评审修复单测追加: langgraph+langchain(graph降级路径假对象测试), oss2(OssStore to_thread测试)
       # 20261127 P3多租户单测追加: fastapi(HTTPException/依赖)+passlib+python-jose(auth)+aiomysql(repositories→mysql)
       # 20261204 kb范围收敛单测追加: sse-starlette(首次有单测import apps.api.query)
+      # 20261223 WP-09追加: PyMuPDF(fitz, WP-03集成smoke/入库解析), redis已有; mcp未进单测闭包
       - name: Install test deps
         run: |
           python -m pip install --upgrade pip
           pip install pytest pytest-asyncio ruff \
             pydantic pydantic-settings structlog redis jieba python-dotenv \
             qdrant-client httpx langgraph langchain oss2 \
-            fastapi passlib python-jose aiomysql sse-starlette
+            fastapi passlib python-jose aiomysql sse-starlette PyMuPDF
 
       # 20261207 lint口径对齐pyproject(原只跑E9,F兜底): 项目规则E,F,I,N,W全开(src+apps+tests)
       - name: Lint (project rules from pyproject)
@@ -37,7 +39,25 @@ jobs:
       - name: Unit tests
         run: python -m pytest tests -q
 
-  # 20261204: 前端生产构建(tsc+vite, 此前从未进CI) + 两个Dockerfile可构建性防腐化
+  # WP-09: Windows跨平台不回归(此前中文Windows的CLI编码失败只暴露在本地, CI从未覆盖)
+  lint-test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio ruff `
+            pydantic pydantic-settings structlog redis jieba python-dotenv `
+            qdrant-client httpx langgraph langchain oss2 `
+            fastapi passlib python-jose aiomysql sse-starlette PyMuPDF
+      - name: Unit tests
+        run: python -m pytest tests -q
+
+  # 20261204: 前端生产构建(tsc+vite, 此前从未进CI) + WP-09: lint与vitest一并进CI
   web-build:
     runs-on: ubuntu-latest
     steps:
@@ -48,10 +68,66 @@ jobs:
       - name: Install deps
         working-directory: web
         run: npm ci
+      - name: Lint (oxlint)
+        working-directory: web
+        run: npm run lint
+      - name: Unit tests (vitest)
+        working-directory: web
+        run: npm run test
       - name: Production build (tsc -b && vite build)
         working-directory: web
         run: npm run build
 
+  # WP-09: 关键路径集成smoke — 真实MySQL/Qdrant services + local对象存储 + 假embedding(不调LLM不花钱).
+  # 覆盖: 迁移应用 → 建私有库 → 建档 → worker认领/入库/原子发布 → 检索命中 → 删除 → 迟到任务不复活
+  integration-smoke:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: deeprag
+          MYSQL_USER: deeprag
+          MYSQL_PASSWORD: deeprag_dev
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pdeeprag_dev"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+      qdrant:
+        image: qdrant/qdrant:v1.15.5
+        ports:
+          - 6333:6333
+    env:
+      DEEPRAG_IT: "1"
+      MYSQL_HOST: "127.0.0.1"
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: deeprag
+      MYSQL_DB: deeprag
+      MYSQL_USER: deeprag
+      MYSQL_PASSWORD: deeprag_dev
+      QDRANT_HOST: "http://127.0.0.1"
+      QDRANT_PORT: "6333"
+      JWT_SECRET: "it-secret-not-for-prod"
+      STORAGE_BACKEND: local
+      LOCAL_STORAGE_DIR: /tmp/objects_it
+      LOCAL_STORAGE_BASE_URL: http://localhost:8000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps (real runtime closure)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-lock.txt
+          pip install pytest pytest-asyncio
+          pip install --no-deps -e .
+      - name: Integration smoke
+        run: python -m pytest tests/integration -q
+
+  # 20261204: 两个Dockerfile可构建性防腐化(Dockerfile用requirements-lock.txt锁定安装, WP-08)
   docker-build:
     runs-on: ubuntu-latest
     steps:

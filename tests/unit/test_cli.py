@@ -190,10 +190,16 @@ def test_trials_dir_resolves_inside_repo():
 
 def test_legacy_scripts_forward_to_cli():
     # 旧入口必须继续可用(README/文章里引用着): --help 走到对应子命令即退出, 不触碰任何外部服务
+    # WP-09: 子进程统一UTF-8(env注入, 不删断言"变绿") — 中文Windows子进程默认按本地代码页(GBK)输出,
+    # 父进程按utf-8解码曾报UnicodeDecodeError; CI与本地行为不再随控制台代码页漂移
+    import os
+
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     for script, marker in [("run_w2_eval.py", "deeprag eval run"), ("aggregate_baseline.py", "deeprag eval aggregate"),
                            ("calibrate_rerank.py", "deeprag eval calibrate-rerank"),
                            ("test_mcp_stdio.py", "deeprag mcp-check")]:
         proc = subprocess.run([sys.executable, str(REPO / "scripts" / script), "--help"],
-                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+                              capture_output=True, text=True, encoding="utf-8",
+                              env=env, timeout=60)
         assert proc.returncode == 0, (script, proc.stderr[-300:])
         assert marker in proc.stdout
