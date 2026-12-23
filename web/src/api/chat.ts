@@ -1,5 +1,6 @@
 import { t } from "@/lib/i18n"
 import { client } from "./client"
+import { createSseParser } from "./sse"
 
 export interface Conversation {
   id: string
@@ -12,6 +13,13 @@ export interface Message {
   role: string
   content: string
   created_at: string
+  // WP-05: assistant回答元数据(历史恢复引用卡片/来源徽章)
+  metadata?: {
+    source?: string
+    grounded?: boolean
+    retry_count?: number
+    citations?: Citation[]
+  } | null
 }
 
 export interface Citation {
@@ -56,7 +64,8 @@ export const chatApi = {
   removeConversation: (id: string) => client.delete(`/conversations/${id}`).then((r) => r.data),
 }
 
-/** SSE 流式问答: step(节点中间结果) + thought(Agent检索推理) + token(生成逐字) 回调 + done. */
+/** SSE 流式问答: step(节点中间结果) + thought(Agent检索推理) + token(生成逐字) 回调 + done.
+ *  WP-05: error事件→Promise拒绝(前端按错误收尾; 基线error事件会被静默忽略导致挂起等待). */
 export async function streamQuery(
   body: { question: string; conversation_id?: string; kb_ids?: string[]; mode?: string },
   onStep: (s: StepEvent) => void,
@@ -74,31 +83,27 @@ export async function streamQuery(
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
   const reader = resp.body!.getReader()
   const decoder = new TextDecoder()
-  let buffer = ""
   let done: StreamDone | null = null
-  let evt = "" // 事件名保持在分片间: event:行与data:行可能落在不同网络分片
+  let streamError: string | null = null
+  const parser = createSseParser({
+    onEvent: (evt, data) => {
+      try {
+        if (evt === "step") onStep(JSON.parse(data))
+        else if (evt === "thought") onThought(JSON.parse(data))
+        else if (evt === "token") onToken(JSON.parse(data).text)
+        else if (evt === "done") done = JSON.parse(data)
+        else if (evt === "error") streamError = (JSON.parse(data).message as string) || t('api.streamError')
+      } catch {
+        /* ignore parse error */
+      }
+    },
+  })
   for (;;) {
     const { value, done: rdone } = await reader.read()
     if (rdone) break
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split("\n")
-    buffer = lines.pop() || ""
-    for (const line of lines) {
-      if (line.startsWith("event:")) evt = line.slice(6).trim()
-      else if (line.startsWith("data:")) {
-        const data = line.slice(5).trim()
-        try {
-          if (evt === "step") onStep(JSON.parse(data))
-          else if (evt === "thought") onThought(JSON.parse(data))
-          else if (evt === "token") onToken(JSON.parse(data).text)
-          else if (evt === "done") done = JSON.parse(data)
-        } catch {
-          /* ignore parse error */
-        }
-        evt = "" // SSE语义: data行即事件结束, 重置防串扰下一事件
-      }
-    }
+    parser.feed(decoder.decode(value, { stream: true }))
   }
+  if (streamError && !done) throw new Error(streamError) // 服务端error事件(如超时收尾)→按错误收尾
   if (!done) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError") // 用户主动停止, 非异常
     throw new Error(t('api.noDoneEvent'))

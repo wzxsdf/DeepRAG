@@ -447,10 +447,15 @@ class ConversationRepository:
         if "user_id" not in cols:
             await self._m.execute("ALTER TABLE conversation_messages ADD COLUMN user_id VARCHAR(50) DEFAULT 'default'")
 
-    async def save_message(self, conversation_id: str, user_id: str, role: str, content: str):
+    async def save_message(self, conversation_id: str, user_id: str, role: str, content: str,
+                           metadata: dict | None = None):
+        """WP-05: metadata(JSON文本)保存assistant回答的source/grounded/citations等 — 历史引用可恢复."""
+        import json as _json
         await self._m.execute(
-            "INSERT INTO conversation_messages (conversation_id, user_id, role, content) VALUES (%s,%s,%s,%s)",
-            conversation_id, user_id, role, content)
+            "INSERT INTO conversation_messages (conversation_id, user_id, role, content, metadata) "
+            "VALUES (%s,%s,%s,%s,%s)",
+            conversation_id, user_id, role, content,
+            _json.dumps(metadata, ensure_ascii=False) if metadata else None)
 
     async def load_history(self, conversation_id: str, user_id: str | None = None) -> list[ConversationMessage]:
         """P3: 传user_id则按归属过滤(防复用他人conversation_id读历史注入prompt)."""
@@ -477,11 +482,23 @@ class ConversationRepository:
                                    messages=r["msg_cnt"], updated_at=r["last_at"]) for r in rows]
 
     async def get_messages(self, conversation_id: str, user_id: str) -> list[ConversationMessage]:
+        """WP-05: 带metadata返回(JSON解析失败/缺失→None, 不影响正文)."""
+        import json as _json
         rows = await self._m.fetch(
-            "SELECT role, content, created_at FROM conversation_messages "
+            "SELECT role, content, created_at, metadata FROM conversation_messages "
             "WHERE conversation_id=%s AND user_id=%s ORDER BY id", conversation_id, user_id)
-        return [ConversationMessage(conversation_id=conversation_id, role=r["role"],
-                                   content=r["content"], created_at=r["created_at"]) for r in rows]
+        out = []
+        for r in rows:
+            meta = None
+            if r.get("metadata"):
+                try:
+                    meta = _json.loads(r["metadata"])
+                except (ValueError, TypeError):
+                    meta = None
+            out.append(ConversationMessage(conversation_id=conversation_id, role=r["role"],
+                                           content=r["content"], created_at=r["created_at"],
+                                           metadata=meta))
+        return out
 
     async def delete_conversation(self, conversation_id: str, user_id: str) -> int:
         """删除会话全部消息(按归属过滤). 返回影响行数(0=会话不存在或不属于该用户)."""

@@ -8,6 +8,7 @@ const STORAGE_KEY = "deeprag.lang";
 
 const zh = {
   "api.noDoneEvent": "无 done 事件",
+  "api.streamError": "服务端返回错误",
   "chat.previewFailed": "原文预览获取失败（文档可能已删除或无权访问）",
   "chat.openPdf": "打开原文PDF预览",
   "chat.kbAnswer": "知识库回答",
@@ -38,6 +39,8 @@ const zh = {
   "chat.modeAgentDesc": "自动判断复杂度：简单问题走工具，复杂问题规划多步并组合多源信息",
   "chat.running": "(执行中)",
   "chat.stopped": "已停止生成",
+  "chat.stoppedUnsaved": "已停止——此部分回答未保存到会话历史",
+  "chat.retry": "重新生成",
   "chat.requestFailed": "请求失败,请稍后重试",
   "chat.networkFailed": "网络请求失败",
   "chat.title": "DeepRAG 智能助手",
@@ -279,6 +282,7 @@ export type MessageKey = keyof typeof zh;
 
 const en: Record<MessageKey, string> = {
   "api.noDoneEvent": "No done event",
+  "api.streamError": "Server returned an error",
   "chat.previewFailed": "Could not load the source preview (the document may have been deleted or you may not have access)",
   "chat.openPdf": "Open source PDF preview",
   "chat.kbAnswer": "Knowledge base answer",
@@ -309,6 +313,8 @@ const en: Record<MessageKey, string> = {
   "chat.modeAgentDesc": "Picks the complexity automatically: tools for simple questions, multi-step planning for complex ones",
   "chat.running": "(running)",
   "chat.stopped": "Generation stopped",
+  "chat.stoppedUnsaved": "Stopped — this partial answer was not saved to history",
+  "chat.retry": "Regenerate",
   "chat.requestFailed": "Request failed. Please try again later.",
   "chat.networkFailed": "Network request failed",
   "chat.title": "DeepRAG Assistant",

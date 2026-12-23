@@ -49,6 +49,8 @@ export interface ChatMessage {
   isStreaming?: boolean;
   error?: string;
   trace?: TraceItem[];
+  mode?: string;        // WP-05: 发送时的模式(重试/重新生成保持原模式)
+  stopped?: boolean;    // WP-05: 用户停止生成的部分回答 — 未入服务端历史(UI明示, 不与历史混淆)
   // done事件回填的最终元数据
   source?: string;      // kb_grounded/non_kb/tool/planned/fallback_unverified/refused
   grounded?: boolean;
@@ -94,6 +96,10 @@ interface ChatState {
   // 设置
   maxHistory: number;
 
+  // WP-05: 请求世代守卫 — 切换会话/新对话/登出使旧流的迟到事件失效
+  requestEpoch: number;
+  activeAbort: AbortController | null;
+
   // Actions
   setCurrentInput: (input: string) => void;
   addMessage: (message: Omit<ChatMessage, 'id' | 'timestamp'>) => string;
@@ -105,6 +111,10 @@ interface ChatState {
   setStreaming: (streaming: boolean) => void;
   setError: (error: string | null) => void;
 
+  registerAbort: (controller: AbortController | null) => void;
+  abortActive: () => void;          // 中止活动流 + epoch自增(迟到事件失效)
+  currentEpoch: () => number;
+
   setCurrentSession: (sessionId: string | null) => void;
   newChat: () => void;
   appendToMessage: (id: string, text: string) => void;
@@ -113,6 +123,7 @@ interface ChatState {
   loadSessions: () => Promise<void>;
   loadConversation: (id: string) => Promise<boolean>; // 切换历史会话(拉消息回填), 失败返回false
   removeSession: (id: string) => Promise<boolean>;    // 删除会话(后端+列表), 删当前会话则清空聊天区
+  resetForLogout: () => void;                        // WP-05: 登出/换号集中清理(流/消息/本地会话指针)
 
   // 重置
   reset: () => void;
@@ -131,6 +142,20 @@ export const useChatStore = create<ChatState>()(
       isStreaming: false,
       error: null,
       maxHistory: 50,
+      requestEpoch: 0,
+      activeAbort: null,
+
+      // WP-05: 活动流注册/中止 — 新对话/切会话/登出时abort并使迟到事件失效
+      registerAbort: (controller) => {
+        set({ activeAbort: controller });
+      },
+      abortActive: () => {
+        const c = get().activeAbort;
+        if (c) c.abort();
+        set((state) => ({ requestEpoch: state.requestEpoch + 1, activeAbort: null,
+                          isLoading: false, isStreaming: false }));
+      },
+      currentEpoch: () => get().requestEpoch,
 
       // 设置当前输入
       setCurrentInput: (input: string) => {
@@ -198,7 +223,9 @@ export const useChatStore = create<ChatState>()(
       },
 
       // 开启新对话(清空消息; conversation_id留空, 首条消息后由后端done事件返回真实id)
+      // WP-05: 流式中新建对话必须先abort活动流并使迟到事件失效, 旧session不得写回
       newChat: () => {
+        get().abortActive();
         localStorage.removeItem('chat-current-session');
         set({ messages: [], currentSessionId: null, error: null });
       },
@@ -256,25 +283,35 @@ export const useChatStore = create<ChatState>()(
         }
       },
 
-      // 加载某会话历史消息回填聊天区(后端契约: GET /conversations/{id}/messages → [{role,content,created_at}])
-      loadConversation: async (id) => {
-        try {
-          const msgs = await chatApi.messages(id);
-          const messages: ChatMessage[] = msgs.map((m, i) => ({
-            id: `hist-${id}-${i}`,
-            role: m.role === 'user' ? 'user' : 'assistant',
-            content: m.content,
-            timestamp: new Date(m.created_at),
-            sources: []
-          }));
-          set({ messages, currentSessionId: id, error: null });
-          localStorage.setItem('chat-current-session', id);
-          return true;
-        } catch (error) {
-          console.error(t('store.loadMessagesFailed'), error);
-          return false;
-        }
-      },
+  // 加载某会话历史消息回填聊天区(后端契约: GET /conversations/{id}/messages → [{role,content,created_at,metadata}])
+  // WP-05: 切会话先abort活动流(旧流事件失效); metadata回填source/grounded/citations — 刷新后引用可恢复
+  loadConversation: async (id) => {
+    get().abortActive();
+    try {
+      const msgs = await chatApi.messages(id);
+      const messages: ChatMessage[] = msgs.map((m: any, i: number) => {
+        const meta = m.metadata || {};
+        return {
+          id: `hist-${id}-${i}`,
+          role: m.role === 'user' ? 'user' : 'assistant',
+          content: m.content,
+          timestamp: new Date(m.created_at),
+          sources: [],
+          source: meta.source,
+          grounded: meta.grounded,
+          retryCount: meta.retry_count,
+          citationCount: Array.isArray(meta.citations) ? meta.citations.length : 0,
+          citations: Array.isArray(meta.citations) ? meta.citations : [],
+        };
+      });
+      set({ messages, currentSessionId: id, error: null });
+      localStorage.setItem('chat-current-session', id);
+      return true;
+    } catch (error) {
+      console.error(t('store.loadMessagesFailed'), error);
+      return false;
+    }
+  },
 
       // 删除会话(后端按归属删消息 + 本地列表移除); 删的是当前会话则清空聊天区
       removeSession: async (id) => {
@@ -291,6 +328,14 @@ export const useChatStore = create<ChatState>()(
         }));
         if (wasCurrent) localStorage.removeItem('chat-current-session');
         return true;
+      },
+
+      // WP-05: 登出/换号集中清理 — abort活动流+清消息+清本地会话指针, 重登另一账号不看到前一个人的聊天状态
+      resetForLogout: () => {
+        get().abortActive();
+        localStorage.removeItem('chat-current-session');
+        set({ messages: [], sessions: [], currentSessionId: null, currentInput: '',
+              isLoading: false, isStreaming: false, error: null });
       },
 
       // 重置状态

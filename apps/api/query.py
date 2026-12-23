@@ -81,11 +81,26 @@ def _schedule_memory_write(memory_queue, user_id: str, question: str, answer: st
     asyncio.create_task(memory_queue.enqueue(user_id, question, answer, source))
 
 
-async def _persist(mysql, conv_id, user_id, question, ans):
+async def _persist(mysql, conv_id, user_id, question, ans, metadata: dict | None = None):
     # ponytail: 共享池不再connect/close; 落用户问+助手答两条
+    # WP-05: metadata持久化source/grounded/citations — 刷新后历史能恢复引用卡片与来源徽章
     repo = ConversationRepository(mysql)
     await repo.save_message(conv_id, user_id, "user", question)
-    await repo.save_message(conv_id, user_id, "assistant", ans)
+    await repo.save_message(conv_id, user_id, "assistant", ans, metadata=metadata)
+
+
+def _answer_metadata(values: dict) -> dict:
+    """WP-05: assistant回答元数据(done事件同源的source/grounded/citations) — 会话历史恢复引用用."""
+    docs = values.get("documents", []) or []
+    ver = values.get("verification") or {}
+    return {
+        "source": values.get("source", ""),
+        "grounded": bool(ver.get("grounded")),
+        "retry_count": values.get("retry_count", 0),
+        "citations": [{"chunk_id": d.chunk_id, "document_id": d.document_id,
+                       "page": d.locator.get("page", 0), "preview": d.content[:150],
+                       "score": round(d.score, 3)} for d in docs],
+    }
 
 
 class QueryRequest(BaseModel):
@@ -226,14 +241,15 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
             timeout=deadline or None)  # WP-06: 端到端总时限(0=不限; 单次模型调用另有chat_request_timeout)
     except asyncio.TimeoutError:
         raise HTTPException(504, f"查询超时(>{deadline}s), 请缩小问题范围或稍后再试") from None
+    docs = values.get("documents", [])
+    ver = values.get("verification") or {}
     try:
-        await _persist(mysql, conv_id, user_id, req.question, values.get("generation", ""))
+        await _persist(mysql, conv_id, user_id, req.question, values.get("generation", ""),
+                       metadata=_answer_metadata(values))
     except Exception as e:
         # 存储抖动不应打断已生成的回答: 记日志后照常返回(会话缺这一轮, 而不是整问报错)
         log.warning("conversation_persist_failed", error=type(e).__name__, msg=str(e))
 
-    docs = values.get("documents", [])
-    ver = values.get("verification") or {}
     # A1 写闭环: 入持久化队列(后台worker消费, 防崩溃丢记忆)
     _schedule_memory_write(memory_queue, user_id, req.question,
                            values.get("generation", ""), values.get("source", ""))
@@ -305,7 +321,8 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
                     yield {"event": "step", "data": json.dumps({"node": node, **_step_detail(node, update or {})}, ensure_ascii=False)}
         values = state_acc
         try:
-            await _persist(mysql, conv_id, user_id, req.question, values.get("generation", ""))
+            await _persist(mysql, conv_id, user_id, req.question, values.get("generation", ""),
+                           metadata=_answer_metadata(values))
         except Exception as e:
             # 存储抖动不应打断已生成的回答: 记日志后done事件照发(token已推完, 缺done前端只会挂起)
             log.warning("conversation_persist_failed", error=type(e).__name__, msg=str(e))

@@ -134,6 +134,8 @@ CREATE TABLE IF NOT EXISTS conversation_messages (
     user_id VARCHAR(50) DEFAULT 'default',
     role VARCHAR(16) NOT NULL,
     content TEXT NOT NULL,
+    -- WP-05(20261223): assistant回答元数据JSON(source/grounded/citations) — 历史恢复引用卡片; 存量库由迁移003补列
+    metadata TEXT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_conv (conversation_id),
     INDEX idx_user (user_id)

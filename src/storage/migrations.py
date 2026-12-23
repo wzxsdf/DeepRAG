@@ -56,9 +56,18 @@ async def _m002_job_lease_columns(mysql) -> None:
             await mysql.execute(f"ALTER TABLE indexing_jobs {ddl}")
 
 
+async def _m003_message_metadata(mysql) -> None:
+    """WP-05: 会话消息metadata列 — 持久化assistant回答的source/grounded/citations等,
+    刷新后历史能恢复引用卡片与来源徽章(基线只存role/content, 引用全丢)."""
+    cols = {r["Field"] for r in await mysql.fetch("SHOW COLUMNS FROM conversation_messages")}
+    if "metadata" not in cols:
+        await mysql.execute("ALTER TABLE conversation_messages ADD COLUMN metadata TEXT NULL")
+
+
 MIGRATIONS: list[Migration] = [
     Migration("001", "upload_tickets: 上传票据表(归属/幂等/过期)", _m001_upload_tickets),
     Migration("002", "indexing_jobs租约列(attempts/worker/lease/退避)", _m002_job_lease_columns),
+    Migration("003", "conversation_messages.metadata(历史引用恢复)", _m003_message_metadata),
 ]
 
 

@@ -11,7 +11,7 @@ import { docApi } from '@/api/documents';
 import { kbApi, type KbItem } from '@/api/kb';
 import {
   Bot, User, Sparkles, Plus, Send, Loader2, AlertCircle, Copy, Check,
-  Wrench, BookOpen, Compass, Zap, Library, Square, FileText, ChevronDown
+  Wrench, BookOpen, Compass, Zap, Library, Square, FileText, ChevronDown, RotateCcw
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ThinkingTrace } from '@/components/ThinkingTrace';
@@ -223,6 +223,12 @@ function AssistantBubble({ message }: { message: ChatMessage }) {
               <span>{message.error}</span>
             </div>
           )}
+          {/* WP-05: 停止轮的部分回答是瞬态(未入服务端历史) — UI明示, 不与后续轮次的真实历史混淆 */}
+          {message.stopped && !message.error && (
+            <div className="mt-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-600">
+              {t('chat.stoppedUnsaved')}
+            </div>
+          )}
           {message.citations && message.citations.length > 0 && (
             <CitationChips citations={message.citations} />
           )}
@@ -323,7 +329,9 @@ export function ChatInterface() {
     setCurrentSession,
     newChat,
     loadSessions,
-    loadConversation
+    loadConversation,
+    registerAbort,
+    removeMessage
   } = useChatStore();
 
   const [mode, setMode] = useState<ChatMode>(
@@ -402,7 +410,9 @@ export function ChatInterface() {
 
   // 处理发送消息: 走带鉴权的streamQuery, step/thought事件实时进执行时间轴, token逐字追加
   // override: 欢迎屏卡片一键发送(直接指定问题与kb模式, 不经输入框)
-  const handleSendMessage = async (override?: { text?: string; mode?: ChatMode }) => {
+  // WP-05: epoch守卫 — 新对话/切会话/登出后, 旧流的迟到事件不得写回(避免旧session重新绑回/永久streaming)
+  const handleSendMessage = async (override?: { text?: string; mode?: ChatMode },
+                                   opts?: { skipUserMessage?: boolean }) => {
     const question = (override?.text ?? currentInput).trim();
     const sendMode = override?.mode ?? mode;
     if (!question || isLoading || isStreaming) return;
@@ -413,25 +423,24 @@ export function ChatInterface() {
     setError(null);
     isNearBottomRef.current = true; // 用户主动发送, 恢复滚动跟随
 
-    addMessage({ role: 'user', content: question });
+    // WP-05: 重试路径复用已有用户消息(skipUserMessage), 不产生重复的用户消息
+    if (!opts?.skipUserMessage) addMessage({ role: 'user', content: question, mode: sendMode });
     const assistantId = addMessage({ role: 'assistant', content: '' });
 
-    // 停止生成: AbortController, 点停止按钮abort(SSE读取中断→AbortError)
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    try {
-      const done = await streamQuery(
+    const epoch = useChatStore.getState().requestEpoch;
+    const isCurrent = () => useChatStore.getState().requestEpoch === epoch;
+    const runStream = (convId: string | null) =>
+      streamQuery(
         {
           question,
-          conversation_id: currentSessionId || undefined,
+          conversation_id: convId || undefined,
           mode: sendMode,
           // 仅知识库模式携带勾选范围(空=全部可见库, 后端逐个校验可见性)
           ...(sendMode === 'kb' && selectedKbIds.length > 0 ? { kb_ids: selectedKbIds } : {})
         },
-        (s) =>
-          appendTrace(assistantId, { kind: 'step', node: s.node, title: s.title, detail: s.detail }),
+        (s) => { if (isCurrent()) appendTrace(assistantId, { kind: 'step', node: s.node, title: s.title, detail: s.detail }); },
         (t) => {
+          if (!isCurrent()) return;
           const item = thoughtToTrace(t);
           if (!item) return;
           if ('patch' in item) {
@@ -441,9 +450,18 @@ export function ChatInterface() {
             appendTrace(assistantId, item);
           }
         },
-        (tok) => appendToMessage(assistantId, tok),
+        (tok) => { if (isCurrent()) appendToMessage(assistantId, tok); },
         controller.signal
       );
+
+    // 停止生成: AbortController, 点停止按钮abort(SSE读取中断→AbortError)
+    const controller = new AbortController();
+    abortRef.current = controller;
+    registerAbort(controller);
+
+    try {
+      const done = await runStream(currentSessionId || null);
+      if (!isCurrent()) return; // 已切会话/新对话: 迟到的done不得把旧session写回
       updateMessage(assistantId, {
         content: done.answer,
         isStreaming: false,
@@ -457,18 +475,21 @@ export function ChatInterface() {
       setCurrentSession(done.conversation_id);
       loadSessions();
     } catch (err: unknown) {
-      // 用户主动停止: 保留已生成的部分内容, 不算错误
+      if (!isCurrent()) return; // 迟到事件: 状态已由新的请求接管
+      // 用户主动停止: 停止轮视为瞬态 — 部分回答标记"未计入历史"(服务端只存done的完整回答)
       if (err instanceof DOMException && err.name === 'AbortError') {
         const partial = useChatStore.getState().messages.find((m) => m.id === assistantId);
         updateMessage(assistantId, {
           isStreaming: false,
+          stopped: !!(partial && partial.content),
           ...(partial && !partial.content ? { error: t('chat.stopped') } : {}),
         });
         return;
       }
       const raw = err instanceof Error ? err.message : '';
-      // 401: token失效 → 登出并回到登录页(ProtectedRoute自动接管)
+      // 401: token失效 → 清聊天状态+登出并回到登录页(ProtectedRoute自动接管)
       if (raw.includes('401')) {
+        useChatStore.getState().resetForLogout();
         useAuthStore.getState().logout();
         return;
       }
@@ -476,10 +497,27 @@ export function ChatInterface() {
       updateMessage(assistantId, { error: msg, isStreaming: false });
       setError(msg);
     } finally {
-      abortRef.current = null;
-      setLoading(false);
-      setStreaming(false);
+      if (isCurrent()) {
+        abortRef.current = null;
+        registerAbort(null);
+        setLoading(false);
+        setStreaming(false);
+      }
     }
+  };
+
+  // WP-05: 重试/重新生成最后一条回答 — 保持原问题/会话归属/模式, 不重复插入用户消息
+  // (重试是用户显式点击发起, 会产生一次新的后端请求)
+  const handleRetry = () => {
+    if (isLoading || isStreaming) return;
+    const msgs = useChatStore.getState().messages;
+    const lastAssistant = [...msgs].reverse().find((m) => m.role === 'assistant');
+    const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+    if (!lastAssistant || !lastUser) return;
+    removeMessage(lastAssistant.id);
+    isNearBottomRef.current = true;
+    handleSendMessage({ text: lastUser.content, mode: (lastUser.mode as ChatMode) || 'kb' },
+                      { skipUserMessage: true });
   };
 
   // 停止生成
@@ -606,8 +644,29 @@ export function ChatInterface() {
               ))
             )}
 
-            {/* 加载指示器: 仅在还没有任何执行轨迹时显示(有轨迹后由时间轴接管等待态) */}
-            {isLoading && !isStreaming && (
+            {/* WP-05: 重试/重新生成(最后一条assistant回答) */}
+            {(() => {
+              const last = messages[messages.length - 1];
+              if (!last || last.role !== 'assistant' || isStreaming || isLoading) return null;
+              return (
+                <div className="flex justify-end">
+                  <button
+                    onClick={handleRetry}
+                    className="flex items-center gap-1 rounded-full border border-border px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  >
+                    <RotateCcw className="h-3 w-3" /> {t('chat.retry')}
+                  </button>
+                </div>
+              );
+            })()}
+
+            {/* 加载指示器: WP-05修掉永不显示的旧条件(isLoading&&!isStreaming同时翻转) —
+                以"最后一条消息还是等待中的空assistant气泡(无内容无轨迹)"为准:
+                首个step/token到来前有可见等待态, 有轨迹后由时间轴接管 */}
+            {isLoading && (() => {
+              const last = messages[messages.length - 1];
+              return !!last && last.role === 'assistant' && !(last.content || '').length && !(last.trace?.length ?? 0);
+            })() && (
               <div className="flex justify-start">
                 <div className="flex items-start gap-3">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 shadow-md shadow-indigo-500/20">

@@ -19,9 +19,10 @@ async def list_conversations(user: dict = Depends(get_current_user), mysql: MySQ
 
 @router.get("/conversations/{conv_id}/messages")
 async def list_messages(conv_id: str, user: dict = Depends(get_current_user), mysql: MySQLStore = Depends(get_mysql)):
-    """某会话的消息列表(校验归属)."""
+    """某会话的消息列表(校验归属). WP-05: metadata带回(source/grounded/citations), 前端恢复引用卡片."""
     msgs = await ConversationRepository(mysql).get_messages(conv_id, user["user_id"])
-    return [{"role": m.role, "content": m.content, "created_at": str(m.created_at)} for m in msgs]
+    return [{"role": m.role, "content": m.content, "created_at": str(m.created_at),
+             "metadata": m.metadata} for m in msgs]
 
 
 @router.delete("/conversations/{conv_id}")

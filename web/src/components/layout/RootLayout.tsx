@@ -106,6 +106,8 @@ export function RootLayout() {
             size="sm"
             className="w-full justify-start text-muted-foreground"
             onClick={() => {
+              // WP-05: 登出集中清理 — abort活动流+清聊天状态与本地会话指针, 换号登录不残留前一个人的会话
+              useChatStore.getState().resetForLogout()
               logout()
               window.location.href = "/login"
             }}

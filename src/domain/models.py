@@ -81,6 +81,7 @@ class ConversationMessage:
     role: str = ""
     content: str = ""
     created_at: str | None = None
+    metadata: dict | None = None  # WP-05: assistant回答元数据(source/grounded/citations), 历史引用恢复用
 
 
 # ============ DTO(JOIN/聚合结果, 非纯实体) ============
