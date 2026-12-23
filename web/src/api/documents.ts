@@ -23,6 +23,7 @@ export const docApi = {
   get: (id: string) => client.get(`/documents/${id}`).then((r) => r.data),
   preview: (id: string) => client.get<{ url: string }>(`/documents/${id}/preview`).then((r) => r.data),
   remove: (id: string) => client.delete(`/documents/${id}`).then((r) => r.data),
+  retry: (id: string) => client.post(`/documents/${id}/retry`).then((r) => r.data), // WP-03: 失败任务手动重试
   presign: (filename: string, file_size: number, kb_id: string) =>
     client.post<PresignResp>("/uploads/presign", { filename, file_size, kb_id }).then((r) => r.data),
   confirm: (data: { upload_id: string; sha256: string }) =>

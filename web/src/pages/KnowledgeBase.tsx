@@ -6,7 +6,7 @@ import { useState, type DragEvent } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { motion } from "framer-motion"
 import { toast } from "sonner"
-import { Upload, FileText, Loader2, CheckCircle2, XCircle, Clock, ChevronDown, ChevronLeft, Plus, BookOpen, Eye, ExternalLink, X, Trash2, Pencil, AlertTriangle } from "lucide-react"
+import { Upload, FileText, Loader2, CheckCircle2, XCircle, Clock, ChevronDown, ChevronLeft, Plus, BookOpen, Eye, ExternalLink, X, Trash2, Pencil, AlertTriangle, RotateCcw } from "lucide-react"
 import { docApi, sha256, type DocItem } from "@/api/documents"
 import { kbApi, type KbItem } from "@/api/kb"
 import { Button } from "@/components/ui/button"
@@ -245,6 +245,17 @@ export default function KnowledgeBase() {
     }
   }
 
+  // WP-03: 失败任务手动重试(后端把FAILED job重置PENDING, worker重新认领)
+  const doRetryDoc = async (id: string) => {
+    try {
+      await docApi.retry(id)
+      toast.success(t('kb.retryStarted'))
+      qc.invalidateQueries({ queryKey: ["docs", selectedKb] })
+    } catch {
+      toast.error(t('kb.retryFailed'))
+    }
+  }
+
   // hover管理按钮类: 触屏无hover → 移动端常显
   const hoverBtn = "opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-all"
 
@@ -436,6 +447,17 @@ export default function KnowledgeBase() {
                           </div>
                         </div>
                         <StatusBadge status={d.status} />
+                        {/* WP-03: 失败任务可手动重试(owner可写库), 后端重置job为PENDING由worker重新认领 */}
+                        {["FAILED", "ERROR"].includes(d.status.toUpperCase()) && currentKb?.can_write && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={(e) => { e.stopPropagation(); doRetryDoc(d.id) }}
+                            className={hoverBtn}
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" /> {t('kb.retry')}
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="sm"
