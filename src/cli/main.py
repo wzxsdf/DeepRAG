@@ -50,6 +50,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("seed", help="灌入演示语料到default知识库(库非空则跳过)")
     s.set_defaults(func=_run("src.cli.seed"))
 
+    w = sub.add_parser("worker", help="启动独立入库worker(WP-03: 认领indexing_jobs任务, 租约+重试+原子发布)")
+    w.set_defaults(func=_run("src.cli.worker"))
+
     ev = sub.add_parser("eval", help="golden消融评测(检索漏斗 + CRAG + 不可答负样本)")
     ev_sub = ev.add_subparsers(dest="eval_command", metavar="<subcommand>", required=True)
     r = ev_sub.add_parser("run", help="跑一轮trial, 报告写入 docs/trials/<trial_id>_w2_ablation.{csv,md}")

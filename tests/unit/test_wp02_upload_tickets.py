@@ -137,7 +137,7 @@ async def test_confirm_ticket_of_other_user_404():
     """A的票据B用 → 404(与不存在同文案, 不泄露存在性); B的对象不被B确认."""
     ticket = dict(TICKET)
     with pytest.raises(HTTPException) as ei:
-        await confirm_upload(_confirm_req(), SimpleNamespace(), USER_B,
+        await confirm_upload(_confirm_req(), USER_B,
                              FakeMySQL(fetchrows=[ticket]), FakeOss())
     assert ei.value.status_code == 404
 
@@ -145,7 +145,7 @@ async def test_confirm_ticket_of_other_user_404():
 @pytest.mark.asyncio
 async def test_confirm_missing_ticket_404():
     with pytest.raises(HTTPException) as ei:
-        await confirm_upload(_confirm_req(), SimpleNamespace(), USER_A, FakeMySQL(fetchrows=[None]), FakeOss())
+        await confirm_upload(_confirm_req(), USER_A, FakeMySQL(fetchrows=[None]), FakeOss())
     assert ei.value.status_code == 404
 
 
@@ -153,7 +153,7 @@ async def test_confirm_missing_ticket_404():
 async def test_confirm_expired_ticket_410():
     ticket = dict(TICKET, expires_at="2000-01-01")
     with pytest.raises(HTTPException) as ei:
-        await confirm_upload(_confirm_req(), SimpleNamespace(), USER_A,
+        await confirm_upload(_confirm_req(), USER_A,
                              FakeMySQL(fetchrows=[ticket]), FakeOss())
     assert ei.value.status_code == 410
 
@@ -161,7 +161,7 @@ async def test_confirm_expired_ticket_410():
 @pytest.mark.asyncio
 async def test_confirm_object_missing_400():
     with pytest.raises(HTTPException) as ei:
-        await confirm_upload(_confirm_req(), SimpleNamespace(), USER_A,
+        await confirm_upload(_confirm_req(), USER_A,
                              FakeMySQL(fetchrows=[dict(TICKET), KB_ROW]), FakeOss(data=None))
     assert ei.value.status_code == 400
 
@@ -169,7 +169,7 @@ async def test_confirm_object_missing_400():
 @pytest.mark.asyncio
 async def test_confirm_size_mismatch_400():
     with pytest.raises(HTTPException) as ei:
-        await confirm_upload(_confirm_req(), SimpleNamespace(), USER_A,
+        await confirm_upload(_confirm_req(), USER_A,
                              FakeMySQL(fetchrows=[dict(TICKET, file_size=999), KB_ROW]), FakeOss())
     assert ei.value.status_code == 400
 
@@ -177,7 +177,7 @@ async def test_confirm_size_mismatch_400():
 @pytest.mark.asyncio
 async def test_confirm_sha_mismatch_400():
     with pytest.raises(HTTPException) as ei:
-        await confirm_upload(_confirm_req(sha="0" * 64), SimpleNamespace(), USER_A,
+        await confirm_upload(_confirm_req(sha="0" * 64), USER_A,
                              FakeMySQL(fetchrows=[dict(TICKET), KB_ROW]), FakeOss())
     assert ei.value.status_code == 400
 
@@ -187,7 +187,7 @@ async def test_confirm_non_pdf_magic_400(monkeypatch):
     """只信内容不信申报: 伪造的.pdf对象(实为文本)按魔数拒绝."""
     m = FakeMySQL(fetchrows=[dict(TICKET), KB_ROW])
     with pytest.raises(HTTPException) as ei:
-        await confirm_upload(_confirm_req(), SimpleNamespace(), USER_A, m, FakeOss(data=b"not pdf at all......"))
+        await confirm_upload(_confirm_req(), USER_A, m, FakeOss(data=b"not pdf at all......"))
     assert ei.value.status_code == 400
 
 
@@ -197,7 +197,7 @@ async def test_confirm_non_pdf_magic_400(monkeypatch):
 @pytest.mark.asyncio
 async def test_confirm_success_creates_rows_and_binds(monkeypatch):
     m = FakeMySQL(fetchrows=[dict(TICKET), KB_ROW])
-    r = await confirm_upload(_confirm_req(), SimpleNamespace(add_task=lambda *a, **k: None), USER_A, m, FakeOss())
+    r = await confirm_upload(_confirm_req(), USER_A, m, FakeOss())
     assert r.status == "PENDING" and r.document_id and r.version_id
     claim = m.find_args("status='PENDING' AND expires_at > NOW()")
     assert claim and "up1" in claim and "user_a" in claim, "claim必须限定票据id+user+PENDING+未过期"
@@ -215,7 +215,7 @@ async def test_confirm_replay_returns_same_ids():
     """重放同一票据: 不再建档, 返回首次绑定的doc/version(幂等)."""
     ticket = dict(TICKET, status="CONFIRMED", document_id="doc-fixed", version_id="ver-fixed")
     m = FakeMySQL(fetchrows=[ticket, None])  # 第1次fetchrow=票据, 第2次=get_detail(无行→PENDING)
-    r = await confirm_upload(_confirm_req(), SimpleNamespace(), USER_A, m, FakeOss())
+    r = await confirm_upload(_confirm_req(), USER_A, m, FakeOss())
     assert (r.document_id, r.version_id) == ("doc-fixed", "ver-fixed")
     assert not any("INSERT INTO documents" in s for s in m.executes), "重放不得重复建档"
 
@@ -226,7 +226,7 @@ async def test_confirm_concurrent_race_returns_winner_ids():
     ticket_pending = dict(TICKET)
     ticket_confirmed = dict(TICKET, status="CONFIRMED", document_id="doc-winner", version_id="ver-winner")
     m = FakeMySQL(fetchrows=[ticket_pending, KB_ROW, ticket_confirmed], claim_rowcount=0)
-    r = await confirm_upload(_confirm_req(), SimpleNamespace(), USER_A, m, FakeOss())
+    r = await confirm_upload(_confirm_req(), USER_A, m, FakeOss())
     assert (r.document_id, r.version_id) == ("doc-winner", "ver-winner")
     assert not any("INSERT INTO documents" in s for s in m.executes)
 
@@ -235,7 +235,7 @@ async def test_confirm_concurrent_race_returns_winner_ids():
 async def test_confirm_kb_conflict_409():
     kb = dict(KB_ROW, status="DELETING")
     with pytest.raises(HTTPException) as ei:
-        await confirm_upload(_confirm_req(), SimpleNamespace(), USER_A,
+        await confirm_upload(_confirm_req(), USER_A,
                              FakeMySQL(fetchrows=[dict(TICKET), kb]), FakeOss())
     assert ei.value.status_code == 409
 
@@ -267,6 +267,8 @@ class FakeMigrationMySQL:
             return [{"x": 1}] if self.tables_exist else []
         if "SELECT version FROM schema_migrations" in sql:
             return [{"version": v} for v in self._applied]
+        if "SHOW COLUMNS FROM indexing_jobs" in sql:
+            return []  # 迁移002: 无租约列 → 全部ALTER(记录进executes)
         return []
 
     async def fetchrow(self, sql, *args):
@@ -287,8 +289,9 @@ async def test_migration_001_applies_and_records():
 
     m = FakeMigrationMySQL(tables_exist=False)
     done = await apply_pending_migrations(m)
-    assert done == ["001"]
+    assert done == ["001", "002"], "迁移按序应用(001票据表+002任务租约列)"
     assert any("CREATE TABLE upload_tickets" in s for s in m.executes)
+    assert any("ALTER TABLE indexing_jobs ADD COLUMN lease_expires_at" in s for s in m.executes)
     # 幂等: 第二次跳过(已记录)
     done2 = await apply_pending_migrations(m)
     assert done2 == []
@@ -301,7 +304,7 @@ async def test_migration_001_skips_existing_table():
 
     m = FakeMigrationMySQL(tables_exist=True)
     done = await apply_pending_migrations(m)
-    assert done == ["001"]
+    assert done == ["001", "002"]
     assert not any("CREATE TABLE upload_tickets" in s for s in m.executes)
 
 

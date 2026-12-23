@@ -11,6 +11,8 @@
 6. Qdrant建集合维度接settings.embedding_dimensions(原写死1024)。
 """
 
+from types import SimpleNamespace
+
 import pytest
 from fastapi import HTTPException
 
@@ -155,34 +157,47 @@ async def test_graph_state_empty_kb_ids_keeps_unfiltered_semantics(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_ingest_document_passes_tenant_through(monkeypatch):
-    """ingest_document收到的tenant_id必须传到index_chunks_to_qdrant(原payload写死'default')."""
+    """ingest_document收到的tenant_id必须传到index_chunks_to_qdrant(原payload写死'default').
+    WP-03后ingest_document是脚本兼容入口(状态走Repository); 生产调度见runner.IngestionWorker."""
     import apps.worker.ingestion as w
 
     seen: dict = {}
 
-    async def fake_parse(version_id, oss_key):
+    async def fake_parse(version_id, oss_key, oss_store=None):
         return {"version_id": version_id, "status": "parsed", "parsed_key": "parsed/x/document.json"}
 
-    async def fake_index(version_id, parsed_key, kb_id="default", document_id="", tenant_id="default"):
+    async def fake_index(version_id, parsed_key, kb_id="default", document_id="", tenant_id="default", **kw):
         seen["tenant_id"] = tenant_id
         seen["kb_id"] = kb_id
         return {"version_id": version_id, "indexed_count": 0, "status": "indexed"}
 
-    async def fake_update(version_id, version_status, job_status=None, error=None, job_stage=None):
-        return None
-
     class FakeDocRepo:
+        def __init__(self, mysql):
+            pass
+
         async def set_active_version(self, document_id, version_id):
             return 1
 
     class FakeMySQL:
+        def __init__(self, *a, **k):
+            pass
+
         async def connect(self):
             return None
 
         async def close(self):
             return None
 
-    async def fake_hybrid_cache():
+        async def execute(self, sql, *args):
+            return 1
+
+        async def fetch(self, sql, *args):
+            return []
+
+        async def fetchrow(self, sql, *args):
+            return None
+
+    def fake_hybrid_cache():
         class C:
             async def invalidate_scope(self, tenant_id):
                 return None
@@ -190,9 +205,9 @@ async def test_ingest_document_passes_tenant_through(monkeypatch):
 
     monkeypatch.setattr("apps.worker.ingestion_core.parse_document_from_oss", fake_parse)
     monkeypatch.setattr("apps.worker.ingestion_core.index_chunks_to_qdrant", fake_index)
-    monkeypatch.setattr(w, "_update_status", fake_update)
     monkeypatch.setattr("src.storage.repositories.DocumentRepository", FakeDocRepo)
     monkeypatch.setattr("src.storage.mysql.MySQLStore", FakeMySQL)
+    monkeypatch.setattr("src.storage.factory.build_object_store", lambda s: SimpleNamespace())
     monkeypatch.setattr("src.cache.get_hybrid_cache", fake_hybrid_cache)
 
     await w.ingest_document("v1", "raw/x.pdf", kb_id="kb1", document_id="d1", tenant_id="tenant_x")

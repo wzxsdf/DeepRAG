@@ -70,13 +70,18 @@ CREATE TABLE IF NOT EXISTS chunks (
     FOREIGN KEY (version_id) REFERENCES document_versions(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 入库任务
+-- 入库任务(WP-03: 独立worker真相源 — attempts/worker_id/lease_expires_at供原子claim与崩溃恢复;
+-- next_run_at为退避重试调度时间. 存量库由迁移002补列)
 CREATE TABLE IF NOT EXISTS indexing_jobs (
     id VARCHAR(50) PRIMARY KEY,
     version_id VARCHAR(50),
     stage VARCHAR(50) DEFAULT 'PARSING',
     status VARCHAR(20) DEFAULT 'PENDING',
     retry_count INTEGER DEFAULT 0,
+    attempts INT NOT NULL DEFAULT 0,
+    worker_id VARCHAR(80) NULL,
+    lease_expires_at DATETIME NULL,
+    next_run_at DATETIME NULL,
     error_msg TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

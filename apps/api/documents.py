@@ -6,7 +6,7 @@ import os
 import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from apps.api.access import ensure_kb_readable, ensure_kb_writable
@@ -127,7 +127,7 @@ async def presign_upload(req: PresignRequest, user: dict = Depends(get_current_u
 
 
 @router.post("/documents/confirm")
-async def confirm_upload(req: ConfirmUploadRequest, background_tasks: BackgroundTasks,
+async def confirm_upload(req: ConfirmUploadRequest,
                          user=Depends(get_current_user),
                          mysql: MySQLStore = Depends(get_mysql),
                          oss: OssStore = Depends(get_oss)) -> DocumentResponse:
@@ -176,11 +176,35 @@ async def confirm_upload(req: ConfirmUploadRequest, background_tasks: Background
     except Exception:
         await tickets.mark_failed(req.upload_id, "建档失败")  # 票据置FAILED, 用户可重传; 孤儿对象由清理循环回收
         raise
-    from apps.worker.ingestion import ingest_document
-    # ponytail: 传document_id入库→写Qdrant payload真document_id(修原document_id=version_id的bug)
-    background_tasks.add_task(ingest_document, version_id, ticket["oss_key"], ticket["kb_id"], document_id,
-                              user.get("tenant_id", "default"))
+    # WP-03: 不再进程内BackgroundTasks执行入库 — job=PENDING由独立worker认领
+    # (python -m apps.worker.runner / deeprag worker; compose full栈自带worker服务)
     return DocumentResponse(document_id=document_id, version_id=version_id, status="PENDING")
+
+
+@router.post("/documents/{document_id}/retry")
+async def retry_document(document_id: str, user=Depends(get_current_user),
+                         mysql: MySQLStore = Depends(get_mysql)):
+    """WP-03手动重试入口: 失败任务(FROM FAILED)重置为PENDING, attempts清零重新计.
+    授权与写入口同口径: 公共库只读403/私有库仅owner; 幂等(非FAILED状态返回当前状态不动)."""
+    doc_repo = DocumentRepository(mysql)
+    row = await doc_repo.find_for_delete(document_id)
+    if not row:
+        raise HTTPException(404, "文档不存在")
+    if row.get("deleted_at"):
+        raise HTTPException(409, "文档已删除, 无法重试")
+    await _kb_writable_by_id(row["kb_id"], user["user_id"], mysql)
+    version_repo = DocumentVersionRepository(mysql)
+    vids = await version_repo.get_ids(document_id)
+    jobs = IndexingJobRepository(mysql)
+    reset = 0
+    for vid in vids:
+        job = await jobs.get_for_version(vid)
+        if job and job.get("status") == "FAILED":
+            reset += await jobs.reset_for_retry(job["id"])
+            await version_repo.update_status(vid, "PENDING")
+    if reset == 0:
+        raise HTTPException(409, "没有可重试的失败任务(可能已在队列中或已成功)")
+    return {"document_id": document_id, "status": "PENDING", "retried_jobs": reset}
 
 
 async def _idempotent_confirm_response(ticket: dict, mysql: MySQLStore) -> DocumentResponse:

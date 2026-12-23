@@ -6,8 +6,9 @@
 
 ### Changed
 
+- **入库改为独立持久化 worker（WP-03，部署形态变化）**：基线整个入库流水线活在 API 进程的 BackgroundTasks 里，进程被杀或状态更新失败后版本/任务永久停在 PENDING/PARSING/INDEXING。现 `indexing_jobs` 成为任务真相源，API confirm 只落 PENDING 任务，由独立 worker（`deeprag worker` / `python -m apps.worker.runner`；docker-compose.full 新增 `worker` 服务，宿主机 start.sh / start_services.bat 同步启动）轮询认领执行：原子 claim（等价单条 UPDATE，PENDING 到期或 RUNNING 租约过期的任务可被认领）+ 租约/heartbeat fencing（进程崩溃后过期租约自动可接管）+ 指数退避重试（`JOB_MAX_ATTEMPTS` 默认 3，超限置 version/job 终态 FAILED）+ 执行幂等（child/parent ID 按 `(version_id, 序号)` 确定性生成，写前清理本 version 旧数据，重放不产生重复 chunks）+ 原子发布（version INDEXED + active 指针 + job SUCCESS 单事务，仅 INDEXED 版本可切换指针，失败不触碰旧活跃版本）。新增 `POST /documents/{id}/retry` 手动重试入口（owner/公共库 403 口径与写入口一致）及前端失败文档「重试入库」按钮；新增配置 `WORKER_LEASE_SECONDS`/`WORKER_HEARTBEAT_SECONDS`/`WORKER_POLL_INTERVAL_SECONDS`/`JOB_MAX_ATTEMPTS`/`JOB_BACKOFF_BASE_SECONDS`/`WORKER_MAX_CHUNKS`（默认 5000，防坏文档无限切块）。**注意**：自托管升级后必须启动 worker 进程，否则上传停在 PENDING；迁移 002 为 `indexing_jobs` 补租约列（`deeprag init-db` 或 API 启动时自动应用）。Qdrant 同步客户端调用（upsert/delete）已包 `to_thread`，不再阻塞事件循环
 - **上传/确认接口改造为票据制（WP-02，**API 兼容性变化**）**：`POST /uploads/presign` 现要求 `kb_id`（presign 即校验目标库可写 + PDF-only + 大小上限并落 `upload_tickets` 表），返回 `upload_id`；`POST /documents/confirm` 改收 `{upload_id, sha256}`——裸 `oss_key`/`file_size`/`kb_id` 不再被接受，服务端流式校验对象存在/实际大小/SHA-256/PDF 魔数后原子认领票据，重复提交返回同一 `document_id/version_id`（幂等）。**动机**：基线 confirm 直接信任客户端申报，对象 key 泄露时他人可把该对象确认成自己的文档；大小/哈希/类型只是客户端声明。前端已同步；旧确认契约的调用方需迁移。新增配置 `UPLOAD_MAX_MB`（默认 100）、`UPLOAD_TICKET_TTL_MINUTES`（默认 60）、`UPLOAD_CLEANUP_INTERVAL_SECONDS`（默认 600，过期票据与半传孤儿对象周期清理，0 关闭）
-- **新增版本化数据库迁移机制（WP-08 基础）**：`schema_migrations` 表记录已应用版本，`src/storage/migrations.py` 按序幂等应用（`GET_LOCK` 串行化多副本并发 DDL）；`deeprag init-db` 与 API lifespan 都会执行。迁移 001 建 `upload_tickets`（新装由 `mysql_schema.sql` 一次到位，存量库由迁移补建）
+- **新增版本化数据库迁移机制（WP-08 基础）**：`schema_migrations` 表记录已应用版本，`src/storage/migrations.py` 按序幂等应用（`GET_LOCK` 串行化多副本并发 DDL）；`deeprag init-db` 与 API lifespan 都会执行。迁移 001 建 `upload_tickets`（新装由 `mysql_schema.sql` 一次到位，存量库由迁移补建）、迁移 002 为 `indexing_jobs` 补租约列
 
 ### Fixed
 

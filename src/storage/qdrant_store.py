@@ -81,6 +81,10 @@ class QdrantWriter:
                 sparse_vectors_config={"sparse": SparseVectorParams(modifier=Modifier.IDF)},
             )
 
+    async def ensure_collection_async(self):
+        """WP-03: worker事件循环里用(同步client的exists/create走to_thread, 不阻塞循环)."""
+        await asyncio.to_thread(self.ensure_collection)
+
     def recreate_collection(self):
         try:
             self.client.delete_collection(self.collection_name)
@@ -98,7 +102,8 @@ class QdrantWriter:
             )
             for chunk in chunks
         ]
-        self.client.upsert(collection_name=self.collection_name, points=points)
+        # WP-03: 同步client调用包to_thread — 原async def里直调会阻塞事件循环(大批量upsert期间停摆)
+        await asyncio.to_thread(self.client.upsert, self.collection_name, points)
 
     def query_hybrid(self, dense_vec: List[float], query_text: str,
                      tenant_id: str = "default", kb_ids: List[str] | None = None, limit: int = 10,
@@ -138,11 +143,13 @@ class QdrantWriter:
                                       limit=limit, weights=weights or [0.65, 0.35])
 
     async def delete_by_kb(self, kb_id: str):
-        # ponytail: 按kb_id删points(删KB兜底+检索隔离), 幂等(空集不报错)
-        self.client.delete(self.collection_name,
+        # ponytail: 按kb_id删points(删KB兜底+检索隔离), 幂等(空集不报错); WP-03: to_thread防阻塞事件循环
+        await asyncio.to_thread(
+            self.client.delete, self.collection_name,
             points_selector=Filter(must=[FieldCondition(key="kb_id", match=MatchValue(value=kb_id))]))
 
     async def delete_by_version(self, version_id: str):
         # ponytail: 按version_id删points(删单文档; 历史payload document_id曾误写version_id, 按version最稳)
-        self.client.delete(self.collection_name,
+        await asyncio.to_thread(
+            self.client.delete, self.collection_name,
             points_selector=Filter(must=[FieldCondition(key="version_id", match=MatchValue(value=version_id))]))

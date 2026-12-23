@@ -41,8 +41,24 @@ async def _m001_upload_tickets(mysql) -> None:
         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
 
 
+async def _m002_job_lease_columns(mysql) -> None:
+    """WP-03: 入库任务租约列 — attempts/worker_id/lease_expires_at/next_run_at.
+    独立worker原子claim(等价单条UPDATE), 崩溃后过期租约可被重新认领, 退避重试有调度时间."""
+    cols = {r["Field"] for r in await mysql.fetch("SHOW COLUMNS FROM indexing_jobs")}
+    plans = [
+        ("attempts", "ADD COLUMN attempts INT NOT NULL DEFAULT 0"),
+        ("worker_id", "ADD COLUMN worker_id VARCHAR(80) NULL"),
+        ("lease_expires_at", "ADD COLUMN lease_expires_at DATETIME NULL"),
+        ("next_run_at", "ADD COLUMN next_run_at DATETIME NULL"),
+    ]
+    for col, ddl in plans:
+        if col not in cols:
+            await mysql.execute(f"ALTER TABLE indexing_jobs {ddl}")
+
+
 MIGRATIONS: list[Migration] = [
     Migration("001", "upload_tickets: 上传票据表(归属/幂等/过期)", _m001_upload_tickets),
+    Migration("002", "indexing_jobs租约列(attempts/worker/lease/退避)", _m002_job_lease_columns),
 ]
 
 

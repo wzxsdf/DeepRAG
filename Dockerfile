@@ -1,5 +1,5 @@
 # DeepRAG API镜像(20261204) — python:3.12-slim + pip安装(全量依赖, PyMuPDF有官方wheel无需系统库)
-# 入库流水线为API进程内异步(BackgroundTasks), 单容器即完整后端
+# WP-03(20261223): 同一镜像双角色 — api服务(CMD默认)与入库worker(compose里command: python -m apps.worker.runner)
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \

@@ -336,6 +336,68 @@ class IndexingJobRepository:
         rows = await self._m.fetch("SELECT status, COUNT(*) AS c FROM indexing_jobs GROUP BY status")
         return {r["status"]: r["c"] for r in rows}
 
+    # ---------- WP-03: 独立worker的claim/租约/重试/终态 ----------
+
+    async def claim_next(self, worker_id: str, lease_seconds: int) -> dict | None:
+        """原子认领下一条可执行任务(等价单条UPDATE, autocommit下天然互斥):
+        候选=PENDING到期 或 RUNNING但租约已过期(worker崩溃遗留); 认领即attempts+1并记录租约.
+        多worker并发时MySQL行锁保证同一任务只被一个UPDATE命中; 输家子查询返回空/命中0行."""
+        claimed = await self._m.execute(
+            "UPDATE indexing_jobs "
+            "SET status='RUNNING', worker_id=%s, lease_expires_at=DATE_ADD(NOW(), INTERVAL %s SECOND), "
+            "    attempts=attempts+1, updated_at=NOW() "
+            "WHERE id = (SELECT id FROM ("
+            "  SELECT id FROM indexing_jobs "
+            "  WHERE (status='PENDING' AND (next_run_at IS NULL OR next_run_at <= NOW())) "
+            "     OR (status='RUNNING' AND lease_expires_at IS NOT NULL AND lease_expires_at < NOW()) "
+            "  ORDER BY COALESCE(next_run_at, created_at) LIMIT 1) AS candidate)")
+        if claimed != 1:
+            return None
+        r = await self._m.fetchrow(
+            "SELECT * FROM indexing_jobs WHERE worker_id=%s AND status='RUNNING' "
+            "ORDER BY updated_at DESC LIMIT 1", worker_id)
+        return dict(r) if r else None
+
+    async def heartbeat(self, job_id: str, worker_id: str, lease_seconds: int) -> int:
+        """续租(fencing): 只在任务仍归属该worker时延长租约; rowcount=0说明租约已丢(被接管), 调用方须中止."""
+        return await self._m.execute(
+            "UPDATE indexing_jobs SET lease_expires_at=DATE_ADD(NOW(), INTERVAL %s SECOND) "
+            "WHERE id=%s AND worker_id=%s AND status='RUNNING'", lease_seconds, job_id, worker_id)
+
+    async def release(self, job_id: str, worker_id: str) -> int:
+        """清租约标记(fenced) — SUCCESS/FAILED终态时调用, 避免残留worker_id误被claim候选扫到."""
+        return await self._m.execute(
+            "UPDATE indexing_jobs SET worker_id=NULL, lease_expires_at=NULL "
+            "WHERE id=%s AND worker_id=%s", job_id, worker_id)
+
+    async def schedule_retry(self, job_id: str, worker_id: str, error_msg: str, delay_seconds: int) -> int:
+        """暂时失败→退避重试: 回到PENDING并设next_run_at(仅仍归属该worker时生效, 防接管后误改)."""
+        return await self._m.execute(
+            "UPDATE indexing_jobs SET status='PENDING', next_run_at=DATE_ADD(NOW(), INTERVAL %s SECOND), "
+            "error_msg=%s, worker_id=NULL, lease_expires_at=NULL "
+            "WHERE id=%s AND worker_id=%s AND status='RUNNING'",
+            delay_seconds, error_msg[:2000], job_id, worker_id)
+
+    async def mark_failed(self, job_id: str, worker_id: str, error_msg: str) -> int:
+        """超过最大尝试→终态FAILED(仅仍归属该worker时生效)."""
+        return await self._m.execute(
+            "UPDATE indexing_jobs SET status='FAILED', stage='FAILED', error_msg=%s, "
+            "worker_id=NULL, lease_expires_at=NULL "
+            "WHERE id=%s AND worker_id=%s AND status='RUNNING'", error_msg[:2000], job_id, worker_id)
+
+    async def reset_for_retry(self, job_id: str) -> int:
+        """手动重试入口(WP-03): FAILED→PENDING, attempts清零重新计, 清error/租约/退避时间."""
+        return await self._m.execute(
+            "UPDATE indexing_jobs SET status='PENDING', attempts=0, error_msg=NULL, "
+            "worker_id=NULL, lease_expires_at=NULL, next_run_at=NULL "
+            "WHERE id=%s AND status='FAILED'", job_id)
+
+    async def get_for_version(self, version_id: str) -> dict | None:
+        """任务的最新一条(按updated_at) — 重试入口用它定位active/最新版本的job."""
+        r = await self._m.fetchrow(
+            "SELECT * FROM indexing_jobs WHERE version_id=%s ORDER BY updated_at DESC LIMIT 1", version_id)
+        return dict(r) if r else None
+
 
 class ChunkRepository:
     def __init__(self, mysql: MySQLStore):
@@ -354,6 +416,10 @@ class ChunkRepository:
         rows = await self._m.fetch(
             f"SELECT DISTINCT parent_id FROM chunks WHERE version_id IN ({ph}) AND parent_id IS NOT NULL", *version_ids)
         return [r["parent_id"] for r in rows]
+
+    async def delete_by_version(self, version_id: str) -> int:
+        """WP-03重试幂等: 清掉本version上次尝试的chunk元数据(仅本version, 不碰其他版本)."""
+        return await self._m.execute("DELETE FROM chunks WHERE version_id=%s", version_id)
 
     async def count(self) -> int:
         # ponytail: 经join过滤软删文档(软删文档的chunks在purge前仍物理存在, 原全量计数偏大)

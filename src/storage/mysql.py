@@ -64,16 +64,20 @@ class MySQLStore:
                 await cursor.execute(query, args)
                 return await cursor.fetchone()
 
-    async def execute_transaction(self, queries: list[tuple[str, tuple]]):
+    async def execute_transaction(self, queries: list[tuple[str, tuple]]) -> list[int]:
         """单连接内执行多条SQL并事务提交(级联删除用, 替代autocommit). 任一失败rollback.
+        返回各语句rowcount(WP-03原子发布用: 检查active版本切换是否真的命中).
         ponytail: pool.acquire共享一个conn, begin/commit/rollback包事务; Qdrant/OSS在调用方事务外删(幂等)."""
         async with self.pool.acquire() as conn:
             await conn.begin()
             try:
+                rowcounts: list[int] = []
                 async with conn.cursor() as cursor:
                     for query, args in queries:
                         await cursor.execute(query, args)
+                        rowcounts.append(cursor.rowcount)
                 await conn.commit()
+                return rowcounts
             except Exception:
                 await conn.rollback()
                 raise

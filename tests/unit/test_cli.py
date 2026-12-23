@@ -124,7 +124,7 @@ def test_init_db_on_fresh_database_creates_everything():
     assert result["runtime"] == ["UserRepository", "ConversationRepository", "KBRepository",
                                  "DocumentRepository"]
     assert "conversation_messages" in mysql.tables and "idx_conv_user" in mysql.indexes
-    assert result["migrated"] == ["001"], "WP-08: 迁移001(票据表)必须记录为已应用"
+    assert result["migrated"] == ["001", "002"], "迁移001(票据表)+002(任务租约列)必须记录为已应用"
 
 
 def test_init_db_is_idempotent():

@@ -89,6 +89,20 @@ class Settings(BaseSettings):
     # WP-02: 过期票据/孤儿对象清理循环间隔秒(0=关闭清理)
     upload_cleanup_interval_seconds: int = 600
 
+    # --- WP-03: 独立入库worker(python -m apps.worker.runner / deeprag worker) ---
+    # 任务租约秒: worker认领后持续heartbeat续租; 进程崩溃后超过该时长的RUNNING任务可被重新认领
+    worker_lease_seconds: int = 600
+    # heartbeat续租间隔秒(必须小于租约; 处理期间定时续, 租约丢失则中止当前任务防双写)
+    worker_heartbeat_seconds: int = 60
+    # 无任务时的轮询间隔秒
+    worker_poll_interval_seconds: int = 2
+    # 单任务最大尝试次数(含首次): 超过则version/job置FAILED, 需owner手动重试
+    job_max_attempts: int = 3
+    # 重试退避基数秒(指数: base * 2^(attempts-1), 上限1小时)
+    job_backoff_base_seconds: int = 5
+    # 单文档切块数上限(防坏文档无限切块占用租约/烧embedding预算; 超限任务失败并给可读error)
+    worker_max_chunks: int = 5000
+
     # --- 演示语料(20261204: 首启自动灌入golden语料到default库, 让用户上传前就能看到CRAG全过程) ---
     seed_demo: bool = False
 

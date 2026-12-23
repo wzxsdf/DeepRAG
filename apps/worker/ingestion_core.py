@@ -1,35 +1,42 @@
-# ponytail: 入库核心逻辑(不依赖Celery),供测试和任务调用
+# ponytail: 入库核心逻辑(不依赖Celery), 供worker/测试/评测调用.
+# WP-03(20261223)重构: ①依赖可注入(oss/qdrant/mysql/settings/embedder) — 离线假对象测试恢复逻辑;
+# ②child/parent ID按(version_id, 类型, 稳定序号)确定性生成 — 重试重放不产生重复可见chunks;
+# ③写前清理本version上次尝试的残留(Qdrant点/MySQL chunks/OSS chunk与父块) — 中途失败可恢复;
+# ④配置全走Settings, 不再散落os.getenv(LongBench评测链路embed_chunks/split_parent_child单参调用保持兼容).
 
 import asyncio
 import hashlib
 import json
-import os
-import uuid
-from typing import Dict, List
+from typing import Any, Callable, Dict, List
+from uuid import NAMESPACE_URL, uuid5
 
 from src.core.env import load_project_env
 
-# 加载环境变量
 load_project_env()
 
-# ponytail: 使用SiliconFlow embedding API
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
-EMBEDDING_API_KEY = os.getenv("EMBEDDING_API_KEY", "")
-EMBEDDING_BASE_URL = os.getenv("EMBEDDING_BASE_URL", "")
-EMBEDDING_DIMENSIONS = int(os.getenv("EMBEDDING_DIMENSIONS", "1024"))
+# 确定性UUID命名空间(固定, 与随机uuid4区分; qdrant point id须UUID格式)
+_INGEST_NS = uuid5(NAMESPACE_URL, "deeprag/ingestion")
 
-async def get_embeddings_siliconflow(texts: List[str]) -> List[List[float]]:
-    """通过SiliconFlow API批量获取embedding(input传数组, 32条/批)。原逐条N次HTTP→N/32批。"""
+
+def deterministic_id(version_id: str, kind: str, index: int) -> str:
+    """(version_id, kind, 序号) → 稳定UUID. 同一version重试生成同一批id, upsert天然覆盖."""
+    return str(uuid5(_INGEST_NS, f"{version_id}:{kind}:{index}"))
+
+
+async def get_embeddings_siliconflow(texts: List[str], settings: Any = None) -> List[List[float]]:
+    """通过embedding端点批量获取向量(input传数组, 32条/批). 配置走Settings(不再os.getenv)."""
     import httpx
 
-    api_url = f"{EMBEDDING_BASE_URL}/embeddings"
-    headers = {"Authorization": f"Bearer {EMBEDDING_API_KEY}", "Content-Type": "application/json"}
+    from src.core.config import get_settings
+    s = settings or get_settings()
+    api_url = f"{s.embedding_base_url}/embeddings"
+    headers = {"Authorization": f"Bearer {s.embedding_api_key}", "Content-Type": "application/json"}
     out: List[List[float]] = [None] * len(texts)  # ponytail: 预分配按 index 回填(批内index 0-based)
     batch_size = 32
     async with httpx.AsyncClient(timeout=60) as client:
         for i in range(0, len(texts), batch_size):
             batch = texts[i:i + batch_size]
-            payload = {"model": EMBEDDING_MODEL, "input": batch, "encoding_format": "float"}
+            payload = {"model": s.embedding_model, "input": batch, "encoding_format": "float"}
             response = await client.post(api_url, json=payload, headers=headers)
             response.raise_for_status()
             data = response.json().get("data", [])
@@ -41,12 +48,11 @@ async def get_embeddings_siliconflow(texts: List[str]) -> List[List[float]]:
         raise ValueError("embedding 部分缺失")
     return out
 
-async def embed_chunks(chunks: List[Dict]) -> List[Dict]:
-    """API向量化"""
-    contents = [c["content"] for c in chunks]
 
-    # 调用SiliconFlow embedding
-    embeddings = await get_embeddings_siliconflow(contents)
+async def embed_chunks(chunks: List[Dict], settings: Any = None, embedder: Callable | None = None) -> List[Dict]:
+    """API向量化. embedder可注入(测试假对象); 默认get_embeddings_siliconflow(配置走Settings)."""
+    contents = [c["content"] for c in chunks]
+    embeddings = await (embedder(contents) if embedder else get_embeddings_siliconflow(contents, settings))
 
     for i, chunk in enumerate(chunks):
         chunk["dense_vector"] = embeddings[i]
@@ -56,13 +62,17 @@ async def embed_chunks(chunks: List[Dict]) -> List[Dict]:
 
     return chunks
 
-def split_parent_child(parsed_content: str) -> List[Dict]:
+
+def split_parent_child(parsed_content: str, version_id: str | None = None) -> List[Dict]:
     """Parent-Child切分. ponytail: parent_content为整组完整文本(评审修复20261126 —
-    旧实现各child存累加过程快照, 组内第2+个child命中所见"父块"只有第1段, 父块展开名存实亡)."""
+    旧实现各child存累加过程快照, 组内第2+个child命中所见"父块"只有第1段, 父块展开名存实亡).
+    WP-03: 传version_id则child/parent ID确定性生成(重试幂等); 不传维持随机UUID(LongBench等旧链路兼容)."""
     doc_data = json.loads(parsed_content)
     chunks = []
     current_parent = ""
-    parent_id = str(uuid.uuid4())
+    parent_seq = -1
+    parent_id = str(uuid5(_INGEST_NS, f"{version_id}:parent:0")) if version_id else _random_uuid()
+    child_seq = -1
     child_offset = 0
 
     for text in doc_data.get("texts", []):
@@ -71,8 +81,10 @@ def split_parent_child(parsed_content: str) -> List[Dict]:
             continue
 
         current_parent += content + "\n\n"
-        child_id = str(uuid.uuid4())  # ponytail: Qdrant point id须UUID(非uuid-offset)
+        child_seq += 1
         child_offset += 1
+        child_id = (deterministic_id(version_id, "child", child_seq) if version_id
+                    else _random_uuid())  # ponytail: Qdrant point id须UUID(非uuid-offset)
 
         chunks.append({
             "id": child_id,
@@ -86,7 +98,9 @@ def split_parent_child(parsed_content: str) -> List[Dict]:
 
         if len(current_parent) > 4000:
             current_parent = ""
-            parent_id = str(uuid.uuid4())
+            parent_seq += 1
+            parent_id = (deterministic_id(version_id, "parent", parent_seq + 1) if version_id
+                         else _random_uuid())
 
     # 修正: 每组最后一个child的parent_content即完整组文本(累加到最后), 回填给组内全部child
     full_by_parent: Dict[str, str] = {}
@@ -95,11 +109,17 @@ def split_parent_child(parsed_content: str) -> List[Dict]:
         if pid and c.get("parent_content"):
             full_by_parent[pid] = c["parent_content"]
     for c in chunks:
-        pid = c.get("parent_id")
+        pid = c["parent_id"]
         if pid in full_by_parent:
             c["parent_content"] = full_by_parent[pid]
 
     return chunks
+
+
+def _random_uuid() -> str:
+    import uuid
+    return str(uuid.uuid4())
+
 
 def _extract_pdf_texts(pdf_data: bytes) -> List[Dict]:
     """PyMuPDF按页提取文本块(同步CPU密集, 单独抽出便于to_thread包裹)."""
@@ -115,49 +135,60 @@ def _extract_pdf_texts(pdf_data: bytes) -> List[Dict]:
     return texts
 
 
-async def parse_document_from_oss(version_id: str, oss_key: str) -> Dict:
+async def parse_document_from_oss(version_id: str, oss_key: str, oss_store: Any = None) -> Dict:
     """从OSS解析文档(PyMuPDF, 保留页码+段落块). Docling因Win中文路径编码bug弃用.
-    ponytail: fitz解析是同步CPU密集操作, to_thread包裹避免阻塞API事件循环(评审修复20261126)."""
+    ponytail: fitz解析是同步CPU密集操作, to_thread包裹避免阻塞事件循环(评审修复20261126).
+    WP-03: oss_store可注入(默认按Settings装配)."""
     from src.core.config import get_settings
     from src.storage.factory import build_object_store
 
-    oss_store = build_object_store(get_settings())
-    pdf_data = await oss_store.get(oss_key)
+    store = oss_store or build_object_store(get_settings())
+    pdf_data = await store.get(oss_key)
     texts = await asyncio.to_thread(_extract_pdf_texts, pdf_data)
 
     parsed_content = json.dumps({"texts": texts}, ensure_ascii=False)
     parsed_key = f"parsed/{version_id}/document.json"
-    await oss_store.put(parsed_key, parsed_content.encode())
+    await store.put(parsed_key, parsed_content.encode())
     return {"version_id": version_id, "status": "parsed", "parsed_key": parsed_key}
 
+
+async def _clear_previous_attempt(version_id: str, oss_store: Any, qdrant: Any, chunk_repo) -> None:
+    """WP-03幂等: 清掉本version上次尝试可能留下的半截数据(Qdrant点/MySQL chunks/OSS chunk与父块).
+    只按version_id清理 — 不触碰其他版本/文档的数据. 失败的旧父块对象由残留parent_id推导."""
+    parent_ids = await chunk_repo.get_parent_ids([version_id])
+    await qdrant.delete_by_version(version_id)
+    await chunk_repo.delete_by_version(version_id)
+    await oss_store.delete_by_prefix(f"chunks/{version_id}/")
+    for pid in parent_ids:
+        await oss_store.delete(f"parent_chunks/{pid}.txt")
+
+
 async def index_chunks_to_qdrant(version_id: str, parsed_key: str, kb_id: str = "default", document_id: str = "",
-                                 tenant_id: str = "default") -> Dict:
+                                 tenant_id: str = "default", oss_store: Any = None, qdrant: Any = None,
+                                 mysql: Any = None, settings: Any = None,
+                                 embedder: Callable | None = None) -> Dict:
     """切分+向量化+写Qdrant+写MySQL. kb_id/tenant_id/document_id写入chunk payload供检索过滤+按文档删除.
-    ponytail: tenant_id原写死"default"(20261204修复) — 现由ingest_document从JWT→users表贯通传入(当前注册
-    仍固定default租户, 传参是为未来真租户分配时入库/检索口径一致, 检索侧已按tenant过滤)."""
+    WP-03: 依赖可注入; 写前清理本version旧数据(重试幂等); chunk总量有上限(防坏任务永远占租约).
+    ponytail: tenant_id原写死"default"(20261204修复) — 现由调用方从users表贯通传入."""
     from src.core.config import get_settings
     from src.storage.factory import build_object_store
-    from src.storage.mysql import MySQLStore
-    from src.storage.qdrant_store import QdrantWriter
     from src.storage.repositories import ChunkRepository
 
-    # 读解析产物(对象存储按STORAGE_BACKEND装配, 原手搭OssStore已收口)
-    oss_store = build_object_store(get_settings())
-    parsed_data = await oss_store.get(parsed_key)
+    s = settings or get_settings()
+    store = oss_store or build_object_store(s)
+
+    parsed_data = await store.get(parsed_key)
     parsed_content = parsed_data.decode()
 
-    # 切分
-    chunks_data = split_parent_child(parsed_content)
+    chunks_data = split_parent_child(parsed_content, version_id=version_id)
+    if len(chunks_data) > s.worker_max_chunks:
+        raise ValueError(f"切块数{len(chunks_data)}超过上限{s.worker_max_chunks}(疑似坏文档), 中止入库")
 
-    # 向量化
-    chunks_with_vectors = await embed_chunks(chunks_data)
+    chunks_with_vectors = await embed_chunks(chunks_data, settings=s, embedder=embedder)
 
-    # 写Qdrant
-    qdrant = QdrantWriter(
-        host=os.getenv("QDRANT_HOST"),
-        port=int(os.getenv("QDRANT_PORT")),
-    )
-    qdrant.ensure_collection()
+    from src.storage.qdrant_store import QdrantWriter
+    q = qdrant or QdrantWriter(cfg=s.qdrant_cfg)
+    await q.ensure_collection_async()
 
     points = []
     for chunk in chunks_with_vectors:
@@ -179,46 +210,40 @@ async def index_chunks_to_qdrant(version_id: str, parsed_key: str, kb_id: str = 
             },
         })
 
-    await qdrant.insert_chunks(points)
+    # WP-03幂等: 先清上次尝试残留, 再全量写(重放不产生重复可见chunks)
+    from src.storage.mysql import MySQLStore
+    mysql_store = mysql or MySQLStore(cfg=s.mysql_cfg)
+    if mysql is None and not mysql_store.pool:
+        await mysql_store.connect()
+    try:
+        chunk_repo = ChunkRepository(mysql_store)
+        await _clear_previous_attempt(version_id, store, q, chunk_repo)
+        await q.insert_chunks(points)
 
-    # 写MySQL chunks表
-    mysql_store = MySQLStore(
-        host=os.getenv("MYSQL_HOST"),
-        port=int(os.getenv("MYSQL_PORT")),
-        db=os.getenv("MYSQL_DATABASE", os.getenv("MYSQL_DB", "deeprag")),
-        user=os.getenv("MYSQL_USER"),
-        password=os.getenv("MYSQL_PASSWORD"),
-    )
-    await mysql_store.connect()
-    chunk_repo = ChunkRepository(mysql_store)
+        # ponytail: W3.2 父块单独落OSS(per parent_id), 供检索parent expansion
+        seen_parents = set()
+        for chunk in chunks_with_vectors:
+            pid = chunk.get("parent_id")
+            if pid and pid not in seen_parents and chunk.get("parent_content"):
+                await store.put(f"parent_chunks/{pid}.txt", chunk["parent_content"].encode())
+                seen_parents.add(pid)
 
-    # ponytail: W3.2 父块单独落OSS(per parent_id), 供检索parent expansion
-    seen_parents = set()
-    for chunk in chunks_with_vectors:
-        pid = chunk.get("parent_id")
-        if pid and pid not in seen_parents and chunk.get("parent_content"):
-            await oss_store.put(f"parent_chunks/{pid}.txt", chunk["parent_content"].encode())
-            seen_parents.add(pid)
-
-    for chunk in chunks_with_vectors:
-        chunk_oss_key = f"chunks/{version_id}/{chunk['id']}.txt"
-        await oss_store.put(chunk_oss_key, chunk["content"].encode())
-
-        # MySQL没有数组,heading_path转为JSON字符串
-        import json
-        heading_path_str = json.dumps([])
-
-        await chunk_repo.insert(
-            chunk_id=chunk["id"],
-            version_id=version_id,
-            parent_id=chunk["parent_id"],
-            page=chunk["locator"]["page"],
-            heading_path=heading_path_str,
-            content_hash=chunk["content_hash"],
-            oss_key=chunk_oss_key,
-        )
-
-    await mysql_store.close()
+        for chunk in chunks_with_vectors:
+            chunk_oss_key = f"chunks/{version_id}/{chunk['id']}.txt"
+            await store.put(chunk_oss_key, chunk["content"].encode())
+            # MySQL没有数组,heading_path转为JSON字符串
+            await chunk_repo.insert(
+                chunk_id=chunk["id"],
+                version_id=version_id,
+                parent_id=chunk["parent_id"],
+                page=chunk["locator"]["page"],
+                heading_path="[]",
+                content_hash=chunk["content_hash"],
+                oss_key=chunk_oss_key,
+            )
+    finally:
+        if mysql is None and mysql_store.pool:
+            await mysql_store.close()  # WP-03: 自建连接必须try/finally释放
 
     return {
         "version_id": version_id,
