@@ -3,7 +3,7 @@ import asyncio
 import json
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
@@ -96,6 +96,29 @@ class QueryRequest(BaseModel):
     mode: str = "quick"  # ponytail: quick/kb/agent, 用户显式选(取代LLM意图识别)
 
 
+_ALLOWED_MODES = {"quick", "kb", "agent"}
+
+
+def _validate_query_input(req: QueryRequest) -> None:
+    """WP-06: 输入约束在调LLM/embedding之前强制(脏数据不进图), 上限经Settings可配, 无效请求稳定4xx."""
+    from fastapi import HTTPException
+
+    from src.core.config import get_settings
+    s = get_settings()
+    if not req.question or not req.question.strip():
+        raise HTTPException(422, "问题不能为空")
+    if len(req.question) > s.query_max_question_chars:
+        raise HTTPException(422, f"问题长度超过上限{s.query_max_question_chars}字符")
+    if req.mode not in _ALLOWED_MODES:
+        raise HTTPException(422, f"不支持的查询模式: {req.mode}(仅支持quick/kb/agent)")
+    if req.kb_ids and len(req.kb_ids) > s.query_max_kb_ids:
+        raise HTTPException(422, f"kb_ids数量超过上限{s.query_max_kb_ids}")
+    if any(not kb or len(kb) > 64 for kb in (req.kb_ids or [])):
+        raise HTTPException(422, "kb_id非法")
+    if req.conversation_id and len(req.conversation_id) > 64:
+        raise HTTPException(422, "conversation_id非法(超长)")
+
+
 class Citation(BaseModel):
     chunk_id: str
     document_id: str
@@ -157,6 +180,9 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
                 memory_queue=Depends(get_memory_queue)):
     # P3多租户: 强制鉴权(user_id/tenant_id从JWT→users表贯通, 请求体tenant_id被忽略防伪造);
     # kb_ids逐个校验可见性(私有库非owner→403); 缓存键加user_id(不同用户不共享答案缓存)
+    _validate_query_input(req)
+    from apps.api.ratelimit import enforce_query_quota
+    enforce_query_quota(user["user_id"])  # WP-06: 每用户频率/日预算(429带Retry-After)
     conv_id = req.conversation_id or str(uuid.uuid4())
     user_id = user["user_id"]
     tenant_id = user["tenant_id"]
@@ -188,11 +214,18 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
     # ponytail: P0 checkpoint修复 — thread_id 复用 conversation_id; checkpointer已移除(评审P2),
     # ainvoke直接返回最终state, 多轮上下文每次从MySQL重建
     cfg = {"configurable": {"thread_id": conv_id}}
-    values = await graph.ainvoke(
-        {"question": req.question, "query": req.question, "tenant_id": tenant_id,
-         "retry_count": 0, "documents": [], "search_decision": "", "generation": "", "verification": None,
-         "conversation_history": history, "kb_ids": resolved_kb_ids, "intent": "", "source": "",
-         "mode": req.mode, "safety": "allow", "user_id": user_id, "memory_context": ""}, config=cfg)
+    from src.core.config import get_settings
+    deadline = get_settings().query_deadline_seconds
+    try:
+        values = await asyncio.wait_for(
+            graph.ainvoke(
+                {"question": req.question, "query": req.question, "tenant_id": tenant_id,
+                 "retry_count": 0, "documents": [], "search_decision": "", "generation": "", "verification": None,
+                 "conversation_history": history, "kb_ids": resolved_kb_ids, "intent": "", "source": "",
+                 "mode": req.mode, "safety": "allow", "user_id": user_id, "memory_context": ""}, config=cfg),
+            timeout=deadline or None)  # WP-06: 端到端总时限(0=不限; 单次模型调用另有chat_request_timeout)
+    except asyncio.TimeoutError:
+        raise HTTPException(504, f"查询超时(>{deadline}s), 请缩小问题范围或稍后再试") from None
     try:
         await _persist(mysql, conv_id, user_id, req.question, values.get("generation", ""))
     except Exception as e:
@@ -230,7 +263,10 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
                        memory_manager=Depends(get_memory_manager),
                        memory_queue=Depends(get_memory_queue)):
     """SSE流式: 推送Agent各节点进度(step事件) + 最终done事件(answer+citations). 非token级(LLM非流), 展示Agent流程.
-    P3: 强制鉴权+tenant贯通, 同/query."""
+    P3: 强制鉴权+tenant贯通, 同/query. WP-06: 输入校验/配额/端到端总时限(超时以error事件收尾, 不挂死)."""
+    _validate_query_input(req)
+    from apps.api.ratelimit import enforce_query_quota
+    enforce_query_quota(user["user_id"])
     conv_id = req.conversation_id or str(uuid.uuid4())
     user_id = user["user_id"]
     tenant_id = user["tenant_id"]
@@ -242,12 +278,21 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
         # ponytail: 多模式流 — updates(节点中间结果→step事件+最终state累积) + custom(Agent检索推理→thought事件)
         # checkpointer已移除(评审P2): 最终state从updates流累积, 不再aget_state
         state_acc: dict = {}
+        import time as _time
+
+        from src.core.config import get_settings
+        deadline = get_settings().query_deadline_seconds
+        started = _time.monotonic()
         async for mode, data in graph.astream(
             {"question": req.question, "query": req.question, "tenant_id": tenant_id,
              "retry_count": 0, "documents": [], "search_decision": "", "generation": "", "verification": None,
              "conversation_history": history, "kb_ids": resolved_kb_ids, "intent": "", "source": "",
              "mode": req.mode, "safety": "allow", "user_id": user_id, "memory_context": ""},
             config=cfg, stream_mode=["updates", "custom"]):
+            if deadline and _time.monotonic() - started > deadline:
+                yield {"event": "error", "data": json.dumps(
+                    {"message": f"查询超时(>{deadline}s), 请缩小问题范围或稍后再试"}, ensure_ascii=False)}
+                return  # WP-06: 流式超时必须可收尾(客户端收到error事件而非挂死)
             if mode == "custom":
                 # ponytail: tag==token 的custom事件(生成器逐字)走独立token事件, 其余(Agent检索)走thought
                 tag = data.get("tag") if isinstance(data, dict) else None

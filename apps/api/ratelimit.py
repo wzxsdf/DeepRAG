@@ -44,6 +44,21 @@ class SlidingWindowLimiter:
         with self._lock:
             self._events.pop(key, None)
 
+    def gc(self, max_keys: int = 10000):
+        """WP-06: 键总量防护 — 空键清理, 超过max_keys时激进收缩(防内存无界增长)."""
+        now = _now()
+        with self._lock:
+            if len(self._events) > max_keys:
+                for k in list(self._events.keys()):
+                    self._prune(k, now)
+                    if not self._events[k]:
+                        self._events.pop(k, None)
+            # 即便未超限, 也顺手清空键(窗口滚过后空列表不留)
+            if len(self._events) > 0 and len(self._events) % 1000 == 0:
+                for k in list(self._events.keys()):
+                    if not self._events[k]:
+                        self._events.pop(k, None)
+
 
 _login_limiter: SlidingWindowLimiter | None = None
 _register_limiter: SlidingWindowLimiter | None = None
@@ -95,3 +110,74 @@ def enforce_register_rate(request: Request):
     if not limiter.check(key):
         raise HTTPException(429, "注册请求过于频繁，请稍后再试")
     limiter.record(key)
+
+
+# ---------- WP-06: 查询频率/日预算(每用户, 进程内; 1.0单实例语义) ----------
+
+_query_rate_limiter: SlidingWindowLimiter | None = None
+_query_daily: "DailyBudget | None" = None
+
+
+class DailyBudget:
+    """按自然日(UTC)计数的用户配额: 超限拒绝; 日切换整体清零(内存有界=活跃用户数)."""
+
+    def __init__(self, max_per_day: int):
+        self.max_per_day = max_per_day
+        self._counts: dict[str, int] = {}
+        self._day: str = ""
+        self._lock = threading.Lock()
+
+    def _today(self) -> str:
+        import time as _t
+        return _t.strftime("%Y%m%d", _t.gmtime())
+
+    def check_and_record(self, key: str) -> tuple[bool, int]:
+        """返回(是否放行, 已用次数). 放行即计数; 拒绝不计数."""
+        with self._lock:
+            today = self._today()
+            if today != self._day:  # 日切换: 全量清零(旧日计数不再有意义)
+                self._counts.clear()
+                self._day = today
+            used = self._counts.get(key, 0)
+            if self.max_per_day > 0 and used >= self.max_per_day:
+                return False, used
+            self._counts[key] = used + 1
+            return True, used + 1
+
+    def used(self, key: str) -> int:
+        with self._lock:
+            if self._today() != self._day:
+                return 0
+            return self._counts.get(key, 0)
+
+
+def get_query_rate_limiter() -> SlidingWindowLimiter:
+    global _query_rate_limiter
+    if _query_rate_limiter is None:
+        s = get_settings()
+        _query_rate_limiter = SlidingWindowLimiter(s.query_rate_per_minute or 10**9, 60)
+    return _query_rate_limiter
+
+
+def get_query_daily_budget() -> "DailyBudget":
+    global _query_daily
+    if _query_daily is None:
+        s = get_settings()
+        _query_daily = DailyBudget(s.query_daily_budget)
+    return _query_daily
+
+
+def enforce_query_quota(user_id: str) -> None:
+    """每用户查询频率+日预算(每次完整查询计一次, 流式/非流式同口径). 超限429带Retry-After."""
+
+    limiter = get_query_rate_limiter()
+    if not limiter.check(user_id):
+        raise HTTPException(429, "查询过于频繁，请稍后再试",
+                            headers={"Retry-After": "60"})
+    limiter.record(user_id)
+    limiter.gc()
+    ok, used = get_query_daily_budget().check_and_record(user_id)
+    if not ok:
+        # 日预算耗尽: 撤回本次频率计数不必要(次日清零), 明确提示即可
+        raise HTTPException(429, "今日查询额度已用完，请明天再来",
+                            headers={"Retry-After": str(max(60, 86400))})

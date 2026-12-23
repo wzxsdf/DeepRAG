@@ -27,7 +27,9 @@ def _verify_request_sig(op: str, key: str, request: Request) -> None:
 
 @router.put("/{key:path}")
 async def put_local_object(key: str, request: Request, store=Depends(get_oss)):
-    """预签名直传(镜像OSS presigned PUT): 前端XHR PUT ArrayBuffer到presign返回的URL."""
+    """预签名直传(镜像OSS presigned PUT): 前端XHR PUT到presign返回的URL.
+    WP-06: 按块流式落盘临时文件, 按实际接收字节数超限中止 — 不再整包request.body()进内存;
+    Content-Length只是优化(缺失/伪造不绕过校验, 以实际字节为准)."""
     s = get_settings()
     if s.storage_backend != "local":
         raise HTTPException(404, "当前存储后端非local")
@@ -35,13 +37,36 @@ async def put_local_object(key: str, request: Request, store=Depends(get_oss)):
         raise HTTPException(400, "对象key非法")
     _verify_request_sig("PUT", key, request)
     max_bytes = s.local_upload_max_mb * 1024 * 1024
-    if request.headers.get("content-length", "").isdigit() and int(request.headers["content-length"]) > max_bytes:
+    cl = request.headers.get("content-length", "")
+    if cl.isdigit() and int(cl) > max_bytes:  # 申报超限提前拒(不发413中间还能省流量); 实际校验在分块读取
         raise HTTPException(413, f"文件超过上限{s.local_upload_max_mb}MB")
-    body = await request.body()
-    if len(body) > max_bytes:
-        raise HTTPException(413, f"文件超过上限{s.local_upload_max_mb}MB")
-    await store.put(key, body)
-    return {"ok": True}
+    import os
+    import tempfile
+
+    from src.storage.local_store import LocalObjectStore
+    tmp_dir = getattr(store, "base_dir", None)
+    fd, tmp_path = tempfile.mkstemp(prefix="deeprag_upload_", suffix=".part",
+                                    dir=str(tmp_dir) if tmp_dir else None)
+    received = 0
+    try:
+        with os.fdopen(fd, "wb") as out:
+            async for chunk in request.stream():
+                received += len(chunk)
+                if received > max_bytes:
+                    raise HTTPException(413, f"文件超过上限{s.local_upload_max_mb}MB")
+                out.write(chunk)
+        if received == 0:
+            raise HTTPException(400, "请求体为空")
+        if isinstance(store, LocalObjectStore):
+            await store.put_file(key, tmp_path)  # 原子换名落位(临时文件同目录, 无跨盘拷贝)
+        else:
+            raise HTTPException(404, "当前存储后端非local")
+    except HTTPException:
+        raise
+    finally:
+        if os.path.exists(tmp_path):  # 失败/超限的临时文件必须清理(不留孤儿)
+            os.unlink(tmp_path)
+    return {"ok": True, "size": received}
 
 
 @router.get("/{key:path}")

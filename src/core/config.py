@@ -103,6 +103,18 @@ class Settings(BaseSettings):
     # 单文档切块数上限(防坏文档无限切块占用租约/烧embedding预算; 超限任务失败并给可读error)
     worker_max_chunks: int = 5000
 
+    # --- WP-06: 查询输入/频率/配额/总时限(成本与滥用边界; 1.0单实例进程内实现) ---
+    # 问题最大字符数(超限422, 在调LLM/embedding前拒绝)
+    query_max_question_chars: int = 4000
+    # 单次查询kb_ids数量上限
+    query_max_kb_ids: int = 10
+    # 每用户查询频率(次/分钟滑动窗口), 0=不限
+    query_rate_per_minute: int = 20
+    # 每用户每日查询预算(烧LLM成本的硬顶), 0=不限
+    query_daily_budget: int = 500
+    # 单次查询端到端总时限秒(含全部图节点; 流式超时以error事件收尾), 0=不限
+    query_deadline_seconds: int = 120
+
     # --- 演示语料(20261204: 首启自动灌入golden语料到default库, 让用户上传前就能看到CRAG全过程) ---
     seed_demo: bool = False
 

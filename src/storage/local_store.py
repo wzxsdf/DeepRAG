@@ -6,6 +6,7 @@
 import asyncio
 import hashlib
 import hmac
+import os
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -73,6 +74,16 @@ class LocalObjectStore:
             return ObjectMeta(key=key, size=len(data),
                               etag=hashlib.sha256(data).hexdigest())
         return await asyncio.to_thread(_put)
+
+    async def put_file(self, key: str, src_path: str) -> ObjectMeta:
+        """WP-06: 从已落盘的临时文件落位(流式上传承接) — os.replace原子换名, 不把大文件读进内存."""
+        def _put_file() -> ObjectMeta:
+            path = self._resolve(key)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(src_path, path)
+            size = path.stat().st_size
+            return ObjectMeta(key=key, size=size)
+        return await asyncio.to_thread(_put_file)
 
     async def get(self, key: str) -> bytes:
         def _get() -> bytes:
