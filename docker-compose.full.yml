@@ -72,6 +72,14 @@ services:
       - objects:/data/objects
     ports:
       - "8000:8000"
+    # WP-07: liveness探针(仅进程, 不碰依赖) — web按service_healthy等待API就绪后再启动
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3); sys.exit(0 if r.status==200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
     depends_on:
       mysql:
         condition: service_healthy
@@ -116,7 +124,8 @@ services:
     ports:
       - "5173:80"
     depends_on:
-      - api
+      api:
+        condition: service_healthy  # WP-07: API存活后再起web(nginx反代后端, 依赖顺序就绪)
 
 volumes:
   mysql_data:

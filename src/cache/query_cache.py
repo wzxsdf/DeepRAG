@@ -46,14 +46,17 @@ class QueryCache:
         self.semantic_threshold = semantic_threshold
         self._redis_client = None
         self._stats = CacheStats()
+        self._disabled_until = 0.0  # WP-07: 失效失败→停用缓存至该时刻(读miss写跳过), 防旧答案继续命中
 
     async def _get_redis(self) -> redis.Redis:
-        """获取Redis客户端"""
+        """获取Redis客户端(WP-07: 短连接/读写超时 — Redis挂起不得拖住查询路径)."""
         if self._redis_client is None:
             self._redis_client = await redis.from_url(
                 self.redis_url,
                 encoding="utf-8",
-                decode_responses=True
+                decode_responses=True,
+                socket_connect_timeout=2,
+                socket_timeout=2,
             )
         return self._redis_client
 
@@ -94,16 +97,25 @@ class QueryCache:
         return str(value or "0")
 
     async def bump_generation(self, tenant_id: str = "default") -> int:
-        """提升租户查询缓存世代，旧世代结果自然失效."""
+        """提升租户查询缓存世代，旧世代结果自然失效.
+        WP-07: 失效失败不得继续服务旧结果 — 停用缓存一个TTL窗口(读直接miss, 写跳过),
+        而不是只log后返回0继续命中已删/已改内容的旧答案."""
+        import time as _time
         try:
             redis_client = await self._get_redis()
             generation = await redis_client.incr(f"query_cache_epoch:{tenant_id}")
+            self._disabled_until = 0.0  # 恢复: 失效成功解除停用
             log.info("query_cache_generation_bumped", tenant_id=tenant_id, generation=generation)
             return int(generation)
         except Exception as e:
             log.warning("query_cache_generation_bump_failed", tenant_id=tenant_id,
                         error=type(e).__name__, msg=str(e))
+            self._disabled_until = _time.time() + self.ttl  # 被污染的TTL内停用(旧答案不得再命中)
             return 0
+
+    def _is_disabled(self) -> bool:
+        import time as _time
+        return _time.time() < self._disabled_until
 
     def _same_scope(self, cached_filters: Dict[str, Any], request_filters: Dict[str, Any]) -> bool:
         return self._normalize_value(cached_filters) == self._normalize_value(request_filters)
@@ -125,12 +137,16 @@ class QueryCache:
             Dict: 缓存结果，未命中返回None
         """
         filters = filters or {}
-        generation = await self._get_generation(self._tenant_id(filters))
-        cache_key = self._generate_cache_key(question, filters, mode, generation)
-
-        redis_client = await self._get_redis()
-
+        if self._is_disabled():
+            self._stats.misses += 1
+            return None  # WP-07: 失效失败后的停用窗口内一律miss, 不服务可能过期的旧结果
+        cache_key = None
+        redis_client = None
         try:
+            generation = await self._get_generation(self._tenant_id(filters))
+            cache_key = self._generate_cache_key(question, filters, mode, generation)
+            redis_client = await self._get_redis()
+
             # 1. 精确匹配
             result = await redis_client.get(cache_key)
             if result:
@@ -184,12 +200,13 @@ class QueryCache:
             bool: 是否设置成功
         """
         filters = filters or {}
-        generation = await self._get_generation(self._tenant_id(filters))
-        cache_key = self._generate_cache_key(question, filters, mode, generation)
-
-        redis_client = await self._get_redis()
-
+        if self._is_disabled():
+            return False  # WP-07: 停用窗口内不写(避免新写入落在不可失效的旧世代上)
         try:
+            generation = await self._get_generation(self._tenant_id(filters))
+            cache_key = self._generate_cache_key(question, filters, mode, generation)
+            redis_client = await self._get_redis()
+
             # 序列化结果
             cache_data = {
                 "question": question,
@@ -240,12 +257,11 @@ class QueryCache:
             bool: 是否删除成功
         """
         filters = filters or {}
-        generation = await self._get_generation(self._tenant_id(filters))
-        cache_key = self._generate_cache_key(question, filters, mode, generation)
-
-        redis_client = await self._get_redis()
-
         try:
+            generation = await self._get_generation(self._tenant_id(filters))
+            cache_key = self._generate_cache_key(question, filters, mode, generation)
+            redis_client = await self._get_redis()
+
             # 删除当前世代的精确缓存
             await redis_client.delete(cache_key)
             log.info("cache_invalidated", key=cache_key[:16] + "...")

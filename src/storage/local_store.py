@@ -133,3 +133,16 @@ class LocalObjectStore:
             else:
                 target.unlink()
         await asyncio.to_thread(_delete_prefix)
+
+    async def health(self) -> bool:
+        """WP-07: 目录可写即健康(探测写探针文件后删除, 不污染对象布局)."""
+        def _health() -> bool:
+            try:
+                self.base_dir.mkdir(parents=True, exist_ok=True)
+                probe = self.base_dir / ".health_probe"
+                probe.write_bytes(b"ok")
+                probe.unlink()
+                return True
+            except Exception:
+                return False
+        return await asyncio.to_thread(_health)

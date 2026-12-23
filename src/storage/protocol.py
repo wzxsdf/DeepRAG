@@ -86,3 +86,7 @@ class ObjectStore(Protocol):
     async def inspect(self, key: str) -> ObjectInspect | None:
         """流式校验对象(WP-02): 返回大小/sha256/头部字节; 不存在→None"""
         ...
+
+    async def health(self) -> bool:
+        """WP-07: 后端可用性探测(就绪探针/监控用) — local=目录可写, oss=bucket可达"""
+        ...

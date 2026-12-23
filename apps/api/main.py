@@ -95,7 +95,7 @@ async def root():
 
 @app.get("/health")
 async def health(res=Depends(get_resources)):
-    """依赖健康(ping共享resources)."""
+    """依赖健康(ping共享resources). 兼容旧监控; 语义化探针见 /health/live与/health/ready(WP-07)."""
     status = {"api": "ok", "mysql": "unknown", "qdrant": "unknown"}
     try:
         async with res.mysql.pool.acquire() as conn:
@@ -110,6 +110,53 @@ async def health(res=Depends(get_resources)):
     except Exception as e:
         status["qdrant"] = f"error: {type(e).__name__}"
     return status
+
+
+@app.get("/health/live")
+async def health_live():
+    """WP-07存活探针: 仅进程自身(不碰依赖) — compose/编排器liveness用."""
+    return {"status": "ok"}
+
+
+@app.get("/health/ready")
+async def health_ready(res=Depends(get_resources)):
+    """WP-07就绪探针: 必选依赖(MySQL/Qdrant/当前对象存储)全部可用才200, 任一故障503.
+    Redis是可选加速项不参与(缓存故障走fail-open降级, 不代表服务不可用).
+    短超时+不泄露凭据/堆栈(只报组件名)."""
+    import asyncio
+
+    async def _check_mysql() -> str | None:
+        try:
+            async with asyncio.timeout(3):
+                async with res.mysql.pool.acquire() as conn:
+                    async with conn.cursor() as cur:
+                        await cur.execute("SELECT 1")
+            return None
+        except Exception:
+            return "mysql"
+
+    async def _check_qdrant() -> str | None:
+        try:
+            async with asyncio.timeout(3):
+                await asyncio.to_thread(res.qdrant.client.get_collection, res.qdrant.collection_name)
+            return None
+        except Exception:
+            return "qdrant"
+
+    async def _check_oss() -> str | None:
+        try:
+            async with asyncio.timeout(3):
+                if not await res.oss.health():
+                    return "object_storage"
+            return None
+        except Exception:
+            return "object_storage"
+
+    failed = [f for f in await asyncio.gather(_check_mysql(), _check_qdrant(), _check_oss()) if f]
+    if failed:
+        from fastapi import HTTPException
+        raise HTTPException(503, detail={"status": "unready", "unavailable": failed})
+    return {"status": "ready"}
 
 
 if __name__ == "__main__":

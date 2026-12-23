@@ -87,3 +87,13 @@ class OssStore(ObjectStore):
             for i in range(0, len(keys), 1000):
                 self.bucket.batch_delete_objects(keys[i:i + 1000])
         await asyncio.to_thread(_delete_prefix)
+
+    async def health(self) -> bool:
+        """WP-07: bucket可达即健康(to_thread, 不阻塞事件循环)."""
+        def _health() -> bool:
+            self.bucket.get_bucket_info()
+            return True
+        try:
+            return await asyncio.to_thread(_health)
+        except Exception:
+            return False

@@ -1,4 +1,8 @@
 # ponytail: 监控接口 - 入库job统计/文档chunk会话计数/依赖健康 + 记忆管理端点(F2/F3). 计数经Repository
+# WP-07: 依赖健康统一走能力探测(Qdrant用配置collection非硬编码"chunks"; 对象存储走health()抽象
+# 兼容local/OSS两后端; 同步IO包to_thread不阻塞事件循环)
+import asyncio
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
@@ -51,13 +55,14 @@ async def metrics(user: dict = Depends(get_current_user),
     except Exception:
         deps["mysql"] = "error"
     try:
-        qdrant.client.get_collection("chunks")
+        # WP-07: 用配置的collection(原写死"chunks", QDRANT_COLLECTION_NAME非默认时误报); 同步IO入to_thread
+        await asyncio.to_thread(qdrant.client.get_collection, qdrant.collection_name)
         deps["qdrant"] = "ok"
     except Exception:
         deps["qdrant"] = "error"
     try:
-        oss.bucket.get_bucket_info()
-        deps["oss"] = "ok"
+        # WP-07: 统一health()能力(local后端无bucket属性, 原direct get_bucket_info必报error误报)
+        deps["oss"] = "ok" if await oss.health() else "error"
     except Exception:
         deps["oss"] = "error"
 
