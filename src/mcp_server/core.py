@@ -24,14 +24,15 @@ class McpAuthError(Exception):
     """token缺失/无效 → MCP工具返回结构化错误文本(工具层不抛异常, 交由LLM理解)."""
 
 
-async def resolve_token_user_async(token: str | None) -> tuple[str, str]:
+async def resolve_token_user_async(token: str | None, mysql: Any | None = None) -> tuple[str, str]:
     """DEEPRAG_MCP_TOKEN(JWT) → (user_id, tenant_id); 缺失/无效/用户不存在/已吊销 → McpAuthError.
 
     两种令牌都认: 长效接入令牌(typ=mcp, Web端「MCP 接入」面板签发, 需与users.mcp_token_hash比对 —
     重新生成即旧令牌失效) 与登录JWT(24h, 兼容v0.3.0口径).
     全async(20261206重构): 原sync版内部asyncio.run嵌套事件循环, 在MCP stdio server的anyio
     主循环里经to_thread再嵌套会死挂(e2e实踩)。现与server共用同一事件循环。
-    短连接直查users表(lifespan共享池在独立进程不存在, 与auth.py兜底口径一致)。"""
+    WP-04: 传mysql则复用共享池现查users表(server每次工具调用都走这条路径, 令牌轮换立即生效);
+    不传保持短连接直查(CLI/单测口径, lifespan共享池在该进程不存在)。"""
     from src.core.env import env_file_path
     from src.security.auth import MCP_TOKEN_TYPE, decode_claims, hash_mcp_token
     explicit = env_file_path()
@@ -46,13 +47,16 @@ async def resolve_token_user_async(token: str | None) -> tuple[str, str]:
     if not claims or not claims.get("sub"):
         raise McpAuthError("DEEPRAG_MCP_TOKEN 未配置或无效: 请在Web端「MCP 接入」面板生成接入令牌")
     user_id = claims["sub"]
-    from src.storage.mysql import MySQLStore
-    mysql = MySQLStore(cfg=get_settings().mysql_cfg)
-    await mysql.connect()
+    own_pool = mysql is None
+    if own_pool:
+        from src.storage.mysql import MySQLStore
+        mysql = MySQLStore(cfg=get_settings().mysql_cfg)
+        await mysql.connect()
     try:
         row = await mysql.fetchrow("SELECT tenant_id, mcp_token_hash FROM users WHERE id=%s", user_id)
     finally:
-        await mysql.close()
+        if own_pool:
+            await mysql.close()
     if not row:
         raise McpAuthError("token对应用户不存在")
     if claims.get("typ") == MCP_TOKEN_TYPE:

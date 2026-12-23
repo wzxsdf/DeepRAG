@@ -6,6 +6,8 @@
 
 ### Fixed
 
+- **公共知识库只读（1.0 边界决定）**：基线 `ensure_kb_writable` 是 `ensure_kb_readable` 的别名，公共库（`owner_id IS NULL`，含 seed 的 `default`）任何登录用户都能改名、删除、上传、删文档；确认上传与删除文档甚至误用了可读校验。现所有 HTTP 写入口统一走收紧后的 `ensure_kb_writable`（公共库 403、私有库仅 owner），seed 等内部写入仍经 Repository 不受影响。`GET /kbs` 新增 `can_write` 字段，前端对公共库隐藏改名/删除/上传/删文档控件并把上传区替换为「先建私有库」引导（后端仍是安全边界）。**行为变化**：此前依赖「登录即可写公共库」的流程需改为建私有库；若产品要求所有登录用户可编辑公共库，需引入管理员/RBAC 后另行决策
+- **MCP 接入令牌轮换立即生效**：基线 MCP server 首次解析 token 后把授权结果（user_id/tenant_id）与连接池一起缓存，Web 端重新生成/清除接入令牌后，旧 server 进程直到重启仍能用旧令牌检索（与 README「重新生成即旧令牌失效」承诺不符）。现只缓存 MySQL 池/Retriever 等服务对象，每次 `kb_list`/`kb_search`/`kb_ask` 都重新验签+比对 `users.mcp_token_hash`+查用户存在；轮换/清空/用户删除/令牌过期后下一次调用立即返回结构化 `auth_error`，进程无需重启。登录 JWT 口径不变（24h exp，无服务端即时吊销）
 - **工具 Agent 没有模型调用次数上限**：`quick`/`agent` 模式的 ReAct Agent（`get_react_agent`）无模型调用上限，模型持续请求工具会一直跑到 `create_agent` 的递归上限（实测 ~2,500 次调用）后抛 `GraphRecursionError`，`/query` 返回 500——按量计费端点下单题可产生数千次计费请求（社区 #10 离线复现报告）。新增 `react_agent_max_model_calls`（默认 20，`Field(ge=1)` 启动即拒非法值）+ `ModelCallLimitMiddleware(run_limit, exit_behavior="error")`，`run_react_agent` 捕获超限异常后返回明确提示文案；source 徽章标 `refused`（拒绝回答，非"常识未验证"）并记 `react_agent_model_call_limit_reached` warning（租户/问题截断，可观测触发频率）。社区 PR #11 主体实现（langchain 1.0.0 wheel 实查 `model_call_limit` 模块在声明版本范围内可用）+ 评审 P2/P3 两项收尾
 - **plan 模式的流式综合从未生效过**：综合阶段调 `_stream_answer(...)` 少传了 `llm` 参数（该参数无默认值），每次必然 `TypeError` 被 `except` 吞掉后走非流式 `chat` 兜底——plan 模式的打字机效果从未工作过，且每次多付一次全量等待。修复为缺省解析默认单例（plan_agent 单测覆盖率 3%，此前从未暴露）
 - **chat_json 的"结构化输出最佳方案"从未生效过**：`_create_pydantic_model` 用 pydantic v1 的 `__config__=type(...)` 写法，pydantic 2 下 `create_model` 直接 `TypeError` 被吞——所有带 schema 的调用都静默走 `json_object` 兜底。改为 `ConfigDict(extra="allow")`。现无生产调用方传 schema（零爆炸半径），但文档声称的路径首次真正可用

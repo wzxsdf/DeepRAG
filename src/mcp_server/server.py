@@ -2,9 +2,12 @@
 # DeepRAG知识库当工具用。安装: pip install -e ".[mcp]" 或 uv tool install "git+...(见README)"; 运行: deeprag-mcp。
 # 配置: 读项目.env(同后端) — 从非仓库目录启动时用 DEEPRAG_ENV_FILE=/abs/path/.env 显式指定。
 # 鉴权: env DEEPRAG_MCP_TOKEN=接入令牌(Web端「MCP 接入」面板签发, 长效单活; 登录JWT也认) → 检索范围=公共库+本人私有库。
+# WP-04: 授权结果不缓存 — 每次工具调用都验签+比对users.mcp_token_hash, 重新生成/清除令牌后下一次调用即auth_error。
 # 工具: kb_list(列可见库) / kb_search(检索片段, 便宜快) / kb_ask(完整CRAG问答, 一般15~30s)。
 
+from dataclasses import dataclass
 from functools import lru_cache
+from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
@@ -22,18 +25,21 @@ def _get_settings():
     return get_settings()
 
 
-_deps_cache = None
+@dataclass
+class _Infra:
+    """共享服务对象(WP-04): 只放无授权语义的基础设施, 授权结果(user_id/tenant_id)不进任何缓存."""
+    mysql: Any
+    retriever: Any
 
 
-async def _deps():
-    """懒建共享资源(MySQL池+HybridRetriever, 对象存储按STORAGE_BACKEND装配), 进程内复用.
-    验签查库全async(与server同一事件循环 — 嵌套asyncio.run在stdio anyio主循环下会死挂, e2e实踩)."""
-    global _deps_cache
-    if _deps_cache is None:
-        import os
+_infra_cache = None
 
-        from src.mcp_server.core import McpDeps, resolve_token_user_async
-        user_id, tenant_id = await resolve_token_user_async(os.getenv("DEEPRAG_MCP_TOKEN", ""))
+
+async def _infra():
+    """懒建共享服务对象(MySQL池+HybridRetriever, 对象存储按STORAGE_BACKEND装配), 进程内复用.
+    池化/检索器装配全async(与server同一事件循环 — 嵌套asyncio.run在stdio anyio主循环下会死挂, e2e实踩)."""
+    global _infra_cache
+    if _infra_cache is None:
         from src.core.config import get_settings
         from src.retrieval.hybrid import HybridRetriever
         from src.storage.factory import build_object_store
@@ -44,8 +50,20 @@ async def _deps():
         await mysql.connect()
         qdrant = QdrantWriter(cfg=s.qdrant_cfg)
         retriever = HybridRetriever(qdrant=qdrant, oss=build_object_store(s), mysql=mysql, settings=s)
-        _deps_cache = McpDeps(mysql=mysql, retriever=retriever, user_id=user_id, tenant_id=tenant_id)
-    return _deps_cache
+        _infra_cache = _Infra(mysql=mysql, retriever=retriever)
+    return _infra_cache
+
+
+async def _deps():
+    """每次工具调用现组依赖(WP-04): 服务对象复用_infra共享池(不重建连接),
+    授权结果现查现验 — 签名/exp/sub/用户存在/mcp_token_hash比对全部每次执行.
+    令牌在Web端重新生成/清除、用户被删或令牌过期后, 下一次kb_list/kb_search/kb_ask立即auth_error, 进程无需重启."""
+    import os
+
+    from src.mcp_server.core import McpDeps, resolve_token_user_async
+    infra = await _infra()
+    user_id, tenant_id = await resolve_token_user_async(os.getenv("DEEPRAG_MCP_TOKEN", ""), mysql=infra.mysql)
+    return McpDeps(mysql=infra.mysql, retriever=infra.retriever, user_id=user_id, tenant_id=tenant_id)
 
 
 def _err(e: Exception) -> str:
