@@ -58,9 +58,11 @@ def schema_statements() -> list[str]:
     return split_sql_statements(text)
 
 
-async def init_db(mysql, log=None) -> dict[str, list[str]]:
+async def init_db(mysql, log=None, migration_lock_timeout: int | None = None) -> dict[str, list[str]]:
     """对已连接的MySQLStore执行初始化。返回 {created, existing, altered, runtime, failed}(单测可断言)。
-    log: 可选的进度回调(str → None); failed非空表示有非"已存在"类的错误。"""
+    log: 可选的进度回调(str → None); failed非空表示有非"已存在"类的错误。
+    migration_lock_timeout: 迁移锁等待秒(FIX-02); None→migrations模块默认。
+    迁移锁超时抛MigrationLockError(init-db以非零退出, 不带旧schema假装成功)。"""
     out: dict[str, list[str]] = {"created": [], "existing": [], "altered": [], "runtime": [],
                                  "migrated": [], "failed": []}
     say = log or (lambda _msg: None)
@@ -114,8 +116,11 @@ async def init_db(mysql, log=None) -> dict[str, list[str]]:
         out["runtime"].append(repo.__name__)
 
     # WP-08: 版本化迁移(schema_migrations记录, 按序幂等) — 升级路径统一入口, 新装与存量库都跑
-    from src.storage.migrations import apply_pending_migrations
-    out["migrated"] = await apply_pending_migrations(mysql, log=say)
+    # FIX-02: 与API lifespan共享同一安全实现(专用连接持锁/重读/同连接DDL/释放); 锁超时抛错失败
+    from src.storage.migrations import DEFAULT_LOCK_TIMEOUT_SECONDS, apply_pending_migrations
+    out["migrated"] = await apply_pending_migrations(
+        mysql, log=say,
+        lock_timeout=migration_lock_timeout or DEFAULT_LOCK_TIMEOUT_SECONDS)
     return out
 
 
@@ -124,10 +129,15 @@ async def _run() -> int:
     from src.storage.mysql import MySQLStore
 
     cfg = get_settings().mysql_cfg
+    lock_timeout = get_settings().migration_lock_timeout_seconds
     mysql = MySQLStore(cfg=cfg)
     await mysql.connect()
+    from src.storage.migrations import MigrationLockError
     try:
-        result = await init_db(mysql, log=print)
+        result = await init_db(mysql, log=print, migration_lock_timeout=lock_timeout)
+    except MigrationLockError as e:  # FIX-02: 锁超时给可读错误并以非零退出, 不打印裸traceback
+        print(f"✗ 迁移锁获取失败, init-db中止: {e}")
+        return 1
     finally:
         await mysql.close()
     print(f"\n✓ MySQL表初始化完成: {cfg.host}:{cfg.port}/{cfg.db} "

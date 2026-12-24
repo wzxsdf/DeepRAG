@@ -262,6 +262,15 @@ class FakeMigrationMySQL:
         self.executes = []
         self._applied = []
 
+    # FIX-02: 迁移全程在一条专用连接上; 假对象自任连接(仅验证编排顺序, SQL正确性由真实MySQL集成测试证明)
+    def dedicated_conn(self):
+        import contextlib
+
+        @contextlib.asynccontextmanager
+        async def _session():
+            yield self
+        return _session()
+
     async def fetch(self, sql, *args):
         if "SHOW TABLES" in sql:
             return [{"x": 1}] if self.tables_exist else []

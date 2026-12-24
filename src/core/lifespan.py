@@ -83,9 +83,16 @@ async def lifespan(app: FastAPI):
     await ConversationRepository(mysql).ensure_schema()
     await KBRepository(mysql).ensure_schema()  # P3: knowledge_bases补owner_id列(幂等)
     await DocumentRepository(mysql).ensure_schema()  # 架构优化③: documents/versions/chunks幂等补索引
-    # WP-08: 版本化迁移(schema_migrations记录, GET_LOCK串行) — 升级路径统一入口
-    from src.storage.migrations import apply_pending_migrations
-    await apply_pending_migrations(mysql)
+    # WP-08: 版本化迁移(schema_migrations记录) — 升级路径统一入口
+    # FIX-02: 与init-db共享同一安全实现(专用连接持锁/重读/同连接DDL/释放); 锁等待超时fail-fast
+    from src.core.logging import log
+    from src.storage.migrations import MigrationLockError, apply_pending_migrations
+    try:
+        await apply_pending_migrations(mysql, lock_timeout=s.migration_lock_timeout_seconds)
+    except MigrationLockError as e:
+        log.error("migration_lock_failed", error=str(e),
+                  hint="另一实例可能正在长时间迁移; 排除后重启本实例")
+        raise
     qdrant = QdrantWriter(cfg=s.qdrant_cfg)
     oss = build_object_store(s)  # ponytail: 按STORAGE_BACKEND装配(oss|local), 不再硬绑OssStore
     gateway = get_gateway()  # ponytail: 阶段2 — 启动触发ModelGateway初始化(缓存预热+langfuse handler+日志), 与agents/llm.py共用单例

@@ -102,6 +102,8 @@ class Settings(BaseSettings):
     job_backoff_base_seconds: int = 5
     # 单文档切块数上限(防坏文档无限切块占用租约/烧embedding预算; 超限任务失败并给可读error)
     worker_max_chunks: int = 5000
+    # FIX-02: 迁移锁等待秒(init-db/API lifespan; 另一副本持锁时等待, 超时fail-fast拒绝带旧schema启动)
+    migration_lock_timeout_seconds: int = 60
 
     # --- WP-06: 查询输入/频率/配额/总时限(成本与滥用边界; 1.0单实例进程内实现) ---
     # 问题最大字符数(超限422, 在调LLM/embedding前拒绝)

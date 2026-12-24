@@ -1,12 +1,23 @@
-# ponytail: 版本化数据库迁移(WP-08基础, 20261223) — schema_migrations表记录已应用版本, 按序幂等应用.
-# 与init-db的"探测再建"同口径: 每个迁移自带的apply必须幂等(表/列存在检查), 半失败重跑可续.
-# 多副本安全: GET_LOCK('deeprag_migration')串行化, 拿不到锁直接跳过(另一副本在做).
+# ponytail: 版本化数据库迁移(WP-08基础; FIX-02按真实MySQL验收重写, 20261223) —
+# schema_migrations表记录已应用版本, 按序幂等应用.
+# 真实MySQL暴露的三个缺陷(离线FakeMySQL曾掩盖): ① GET_LOCK/RELEASE_LOCK的%s参数从未绑定
+# (空args触发%格式化→TypeError, init-db在新库上根本进不了迁移); ② 锁/DDL/释放经池散落在
+# 不同连接 — MySQL命名锁是会话级, 必须同连接获取/迁移/释放; ③ "拿不到锁本轮跳过"会让其它
+# 副本带着未升级schema继续服务, 滚动升级留下旧结构运行.
+# 现实现: 从池取一条专用连接 → GET_LOCK(等待, 超时fail-fast) → 重读已应用版本 → 同连接执行
+# DDL/INSERT记录 → finally RELEASE_LOCK(失败只告警, 不掩盖迁移异常) → 连接归还池.
+# DDL在MySQL隐式提交: 不做跨语句事务回滚假设; 每个迁移自身幂等, 只有成功才INSERT版本记录, 半完成可重跑.
 # 新迁移追加到MIGRATIONS末尾, 版本号递增; 不要修改已发布的迁移(存量库已按旧语义应用并记录).
 
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 LOCK_NAME = "deeprag_migration"
+DEFAULT_LOCK_TIMEOUT_SECONDS = 60  # 另一副本持锁时最多等待; 超时初始化失败(fail-fast), 不带旧schema服务
+
+
+class MigrationLockError(RuntimeError):
+    """迁移锁获取失败(GET_LOCK返回0=等待超时/NULL=内部错误) — 拒绝带未升级schema继续启动."""
 
 
 @dataclass
@@ -43,7 +54,26 @@ async def _m001_upload_tickets(mysql) -> None:
 
 async def _m002_job_lease_columns(mysql) -> None:
     """WP-03: 入库任务租约列 — attempts/worker_id/lease_expires_at/next_run_at.
-    独立worker原子claim(等价单条UPDATE), 崩溃后过期租约可被重新认领, 退避重试有调度时间."""
+    独立worker原子claim(SKIP LOCKED事务), 崩溃后过期租约可被重新认领, 退避重试有调度时间."""
+    # FIX-02(真实MySQL集成测试发现): API-first启动路径只有repo ensure_schema(不建indexing_jobs),
+    # 空库直接迁移时SHOW COLUMNS会1146 — 这里兜底建表. 注意不带FK: 裸库上父表链(tenants→…
+    # →document_versions)尚不存在, 带FK会直接建表失败; canonical定义(含FK)以mysql_schema.sql为准,
+    # init-db先跑的部署(推荐路径)本语句为no-op, 表结构与schema.sql完全一致.
+    await mysql.execute(
+        "CREATE TABLE IF NOT EXISTS indexing_jobs ("
+        " id VARCHAR(50) PRIMARY KEY,"
+        " version_id VARCHAR(50),"
+        " stage VARCHAR(50) DEFAULT 'PARSING',"
+        " status VARCHAR(20) DEFAULT 'PENDING',"
+        " retry_count INTEGER DEFAULT 0,"
+        " attempts INT NOT NULL DEFAULT 0,"
+        " worker_id VARCHAR(80) NULL,"
+        " lease_expires_at DATETIME NULL,"
+        " next_run_at DATETIME NULL,"
+        " error_msg TEXT,"
+        " created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+        " updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
     cols = {r["Field"] for r in await mysql.fetch("SHOW COLUMNS FROM indexing_jobs")}
     plans = [
         ("attempts", "ADD COLUMN attempts INT NOT NULL DEFAULT 0"),
@@ -54,11 +84,25 @@ async def _m002_job_lease_columns(mysql) -> None:
     for col, ddl in plans:
         if col not in cols:
             await mysql.execute(f"ALTER TABLE indexing_jobs {ddl}")
+    # FIX-02(20261223验收): 旧库升级时, 迁移前崩溃遗留的 RUNNING 且无租约 的任务,
+    # 认领候选(RUNNING AND lease_expires_at<NOW())永远扫不到 → 会永久卡死, 重置为PENDING可被认领.
+    # 幂等性: 重置后status='PENDING'不再匹配该条件; 正常RUNNING(有租约)的行不受影响; 重跑命中0行.
+    await mysql.execute(
+        "UPDATE indexing_jobs SET status='PENDING', worker_id=NULL "
+        "WHERE status='RUNNING' AND lease_expires_at IS NULL")
 
 
 async def _m003_message_metadata(mysql) -> None:
     """WP-05: 会话消息metadata列 — 持久化assistant回答的source/grounded/citations等,
     刷新后历史能恢复引用卡片与来源徽章(基线只存role/content, 引用全丢)."""
+    # 同002: 空库直接迁移时表可能尚不存在(ConversationRepository.ensure_schema通常已建, 这里兜底)
+    await mysql.execute(
+        "CREATE TABLE IF NOT EXISTS conversation_messages ("
+        "id BIGINT AUTO_INCREMENT PRIMARY KEY, conversation_id VARCHAR(64) NOT NULL, "
+        "user_id VARCHAR(50) DEFAULT 'default', role VARCHAR(16) NOT NULL, content TEXT NOT NULL, "
+        "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
+        "INDEX idx_conv (conversation_id), INDEX idx_user (user_id)"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
     cols = {r["Field"] for r in await mysql.fetch("SHOW COLUMNS FROM conversation_messages")}
     if "metadata" not in cols:
         await mysql.execute("ALTER TABLE conversation_messages ADD COLUMN metadata TEXT NULL")
@@ -82,28 +126,40 @@ async def _ensure_migration_table(mysql) -> set[str]:
     return {r["version"] for r in await mysql.fetch("SELECT version FROM schema_migrations")}
 
 
-async def apply_pending_migrations(mysql, log=None) -> list[str]:
-    """应用所有未记录的迁移, 返回本次应用的版本号列表. 幂等: 已记录的跳过."""
+async def apply_pending_migrations(mysql, log=None,
+                                   lock_timeout: int = DEFAULT_LOCK_TIMEOUT_SECONDS) -> list[str]:
+    """应用所有未记录的迁移, 返回本次应用的版本号列表(空=无待应用). 幂等: 已记录的跳过.
+    FIX-02: 全程持同一条专用连接 — GET_LOCK(带参数, 等待而非跳过) → 拿到锁后重读已应用版本
+    (等待期间另一实例可能已做完) → 同连接DDL/记录 → finally同连接RELEASE_LOCK.
+    锁超时抛MigrationLockError让启动/初始化失败(带清楚原因), 而不是带旧schema继续服务."""
     say = log or (lambda _msg: None)
-    applied = await _ensure_migration_table(mysql)
-    done: list[str] = []
-    # MySQL命名锁: 多副本同时启动时只有一个做DDL, 其余本轮跳过(下次启动/重启再补)
-    got_lock = (await mysql.fetchrow("SELECT GET_LOCK(%s, 0) AS ok") or {}).get("ok")
-    if not got_lock:
-        say("· 迁移锁被其他实例持有, 本轮跳过")
-        return done
-    try:
-        for m in MIGRATIONS:
-            if m.version in applied:
-                continue
-            await m.apply(mysql)
-            await mysql.execute(
-                "INSERT INTO schema_migrations (version, name) VALUES (%s, %s)", m.version, m.name)
-            done.append(m.version)
-            say(f"✓ 迁移 {m.version} {m.name}")
-    finally:
-        await mysql.execute("DO RELEASE_LOCK(%s)", LOCK_NAME)
-    return done
+    async with mysql.dedicated_conn() as conn:
+        # MySQL命名锁语义: 1=获得, 0=等待超时, NULL=内部错误 — 只有1才继续
+        row = await conn.fetchrow("SELECT GET_LOCK(%s, %s) AS ok", LOCK_NAME, int(lock_timeout))
+        got = (row or {}).get("ok")
+        if got != 1:
+            raise MigrationLockError(
+                f"迁移锁{LOCK_NAME}获取失败(GET_LOCK→{got!r}, 等待{int(lock_timeout)}s): "
+                "另一实例可能长时间持锁或连接异常; 拒绝带未升级schema继续启动")
+        try:
+            applied = await _ensure_migration_table(conn)
+            done: list[str] = []
+            for m in MIGRATIONS:
+                if m.version in applied:
+                    continue
+                await m.apply(conn)  # DDL隐式提交; 迁移自身幂等, 中途失败可安全重跑
+                await conn.execute(
+                    "INSERT INTO schema_migrations (version, name) VALUES (%s, %s)", m.version, m.name)
+                done.append(m.version)
+                say(f"✓ 迁移 {m.version} {m.name}")
+            return done
+        finally:
+            # 释放失败只告警不掩盖原始迁移异常; 连接归还池前尽力释放,
+            # 仍未释放的锁会随该会话结束(连接关闭)由服务端回收
+            try:
+                await conn.execute("DO RELEASE_LOCK(%s)", LOCK_NAME)
+            except Exception as release_err:
+                say(f"· RELEASE_LOCK失败(锁将随连接关闭释放): {release_err}")
 
 
 async def pending_versions(mysql) -> list[str]:
