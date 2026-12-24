@@ -142,11 +142,12 @@ deeprag init-db               # 等价旧入口: python scripts/init_mysql.py
 bash start.sh                 # 一键: 入库worker + 后端:8000 + 前端:5173, 合并日志, Ctrl+C 全停
 # 或分别执行:
 #   python -m apps.worker.runner   # 入库worker(WP-03起独立进程: 认领indexing_jobs任务, 租约+重试)
-#   python -m apps.api.main        # 后端 (:8000; 等价 deeprag worker 起worker)
+#   python -m apps.api.main        # 后端 API (:8000)
+#   deeprag worker                 # 入库 worker（等价 python -m apps.worker.runner）
 #   cd web && npm run dev          # 前端
 ```
 
-> **WP-03(20261223)行为变化**：上传确认只落 PENDING 入库任务，由独立 worker 进程认领执行——**必须同时启动 worker**（`start.sh` 已包含；Docker 全栈自带 `worker` 服务），否则文档会停在 PENDING 不入库。入库失败的任务经指数退避自动重试（默认 3 次），超限置 FAILED，可在知识库页对失败文档点「重新入库」，或调 `POST /api/v1/documents/{id}/retry`。
+> **WP-03(20261223)行为变化**：上传确认只落 PENDING 入库任务，由独立 worker 进程认领执行——**必须同时启动 worker**（`start.sh` 已包含；Docker 全栈自带 `worker` 服务），否则文档会停在 PENDING 不入库。入库失败的任务经指数退避自动重试（默认 3 次），超限置 FAILED，可在知识库页对失败文档点「重试入库」，或调 `POST /api/v1/documents/{id}/retry`。
 
 
 两种方式入口都是 **http://localhost:5173**；API 文档在 http://localhost:8000/docs 。
@@ -182,8 +183,8 @@ curl -X POST http://localhost:8000/api/v1/query \
 
 ## 🔐 鉴权与知识库隔离
 
-- **强制鉴权**：除 `/auth/*`、`/health`、`/` 外所有业务接口需 `Authorization: Bearer <JWT>`；未带/无效 token → 401
-- **KB 归属**：新建 KB 归属创建者（私有）；存量无主 KB 为公共库。私有库的读/写/删/上传/检索一律仅 owner，越权 → 403
+- **强制鉴权**：除注册/登录、健康探针（`/health*`）、签名对象直传/预览路由、根路径及接口文档外，所有业务接口需 `Authorization: Bearer <JWT>`；未带/无效 token → 401
+- **KB 归属**：新建 KB 归属创建者（私有）；存量无主 KB 为公共库。公共库（含 `default`）对登录用户**只读**，改名/删除/上传/删文档均返回 403；私有库的读/写/删/上传/检索仅 owner
 - **检索范围收敛**：显式 `kb_ids` 逐个校验（防枚举越权）；未选库时服务端解析为「公共库+本人私有库」显式列表再下推——检索永远不会跨越到他人私有库
 - **限流**：登录按 (邮箱, IP) 滑动窗口限失败次数，注册按 IP 限频（阈值可配，见 .env.example）
 - **缓存隔离**：查询结果缓存键含 user_id，不同用户同问题不复用缓存
@@ -205,7 +206,7 @@ curl -X POST http://localhost:8000/api/v1/query \
 **宿主机开发模式**——`docker compose up -d` 起依赖、API 跑在本机：
 
 ```bash
-uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.0"   # 免 clone
+uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.0"   # 免 clone（需先发布 v1.0.0 tag）
 # 或在仓库目录: pip install -e ".[mcp]"
 ```
 
@@ -229,8 +230,9 @@ uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.0"   
 
 | 命令 | 作用 |
 |---|---|
-| `deeprag init-db` | 初始化 MySQL 表结构，幂等（建表 + 存量表补列/补索引 + 运行时 DDL） |
+| `deeprag init-db` | 初始化/升级 MySQL 结构，幂等应用 `schema_migrations` 中未执行的迁移（当前 001~004） |
 | `deeprag seed` | 往 default 知识库灌入 48 篇演示语料（库非空则跳过） |
+| `deeprag worker` | 启动独立入库 worker，轮询 `indexing_jobs`（租约、重试、fenced 发布；等价 `python -m apps.worker.runner`） |
 | `deeprag eval run [--only all\|retrieval\|crag] [--resumable] [--max-q N]` | golden 消融评测，报告写入 `docs/trials/` |
 | `deeprag eval aggregate [--v2] [trial_id …]` | 把 trial CSV 聚合成基线表（mean±std） |
 | `deeprag eval calibrate-rerank [--pos-n N]` | rerank 阈值标定——**换 rerank 模型后必跑** |
@@ -329,7 +331,7 @@ DeepRAG/
 ├── src/retrieval/     # 混合检索(RRF) + 嵌入 + Cross-Encoder 精排
 ├── src/storage/       # Qdrant / MySQL(aiomysql) / OSS / Repository 层
 ├── src/evaluation/    # golden 集 + 消融评测器(断点续跑/熔断/独立judge) + LongBench 公开基准(deeprag bench)
-├── src/cli/           # deeprag 命令行: init-db / seed / eval / bench / mcp-check
+├── src/cli/           # deeprag 命令行: init-db / seed / worker / eval / bench / mcp-check
 ├── src/core/          # 配置 / LLM网关 / lifespan / 日志
 ├── src/memory/        # 短期记忆治理(默认开) + 长期记忆(默认关断,待A/B)
 ├── src/mcp_server/    # MCP server(stdio): Claude Code / Cursor 即插即用
@@ -357,6 +359,7 @@ DeepRAG/
 ## 📚 文档
 
 - [docs/trials/baseline.md](docs/trials/baseline.md) — **golden 基线**（mean±std + 治疗组注记）
+- [docs/V1_RELEASE_ACCEPTANCE.md](docs/V1_RELEASE_ACCEPTANCE.md) — **1.0 验收记录**（实测范围、已知限制与 1.0.1 待修项）
 - [DESIGN.md](DESIGN.md) — 完整技术方案
 - [docs/RESUME_MATERIAL.md](docs/RESUME_MATERIAL.md) — 架构图 + 量化 bullet + 消融数据
 - [docs/W1](docs/W1_VERIFICATION.md) / [W2](docs/W2_VERIFICATION.md) / [W3](docs/W3_VERIFICATION.md)_VERIFICATION.md — 三阶段验收报告

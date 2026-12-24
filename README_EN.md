@@ -1,6 +1,6 @@
 # DeepRAG
 
-**Agentic RAG (Corrective RAG / CRAG) framework built on LangGraph 1.x** — hybrid retrieval with RRF fusion, Cross-Encoder reranking, a self-correcting retrieve→grade→generate→verify loop, multi-tenant JWT security, and a resumable ablation evaluation harness.
+**Agentic RAG (Corrective RAG / CRAG) framework built on LangGraph 1.x** — hybrid retrieval with RRF fusion, Cross-Encoder reranking, a self-correcting retrieve→grade→generate→verify loop, JWT auth with user-level knowledge-base isolation, and a resumable ablation evaluation harness.
 
 > 🇨🇳 中文文档：[README.md](README.md)（完整版）
 
@@ -28,7 +28,7 @@ Most RAG demos retrieve once and answer. DeepRAG implements **CRAG (Corrective R
 
 ### 🔐 Auth & multi-user KB isolation
 - Forced JWT auth (401, no anonymous fallback); **refuses to start without `JWT_SECRET`**; sliding-window rate limiting on login/register (429)
-- KB ownership (`owner_id`): private KBs enforced across read/write/delete/upload/query (403 on violation); explicit `kb_ids` validated one-by-one; **unselected scope resolved server-side to "public + own private"** so retrieval never crosses users
+- KB ownership (`owner_id`): private KBs enforced across read/write/delete/upload/query (403 on violation); public KBs (including `default`) are **read-only** for signed-in users; explicit `kb_ids` validated one-by-one; **unselected scope resolved server-side to "public + own private"** so retrieval never crosses users
 - Per-user cache keys; conversation history filtered by ownership
 
 > Honest note: "multi-tenant" here is **user-level KB isolation** — all users register into the `default` tenant and isolation is enforced via KB `owner_id` through retrieval scope/cache/history. True tenant allocation is on the enterprise roadmap.
@@ -36,7 +36,7 @@ Most RAG demos retrieve once and answer. DeepRAG implements **CRAG (Corrective R
 ### 💬 Serving & documents
 - FastAPI + dual-channel SSE (agent step events + token streaming)
 - PyMuPDF parsing → **parent-child chunking** (small-to-big context expansion)
-- MySQL 8.0 (aiomysql) + Qdrant (dense+sparse) + Alibaba OSS + Redis; in-process async ingestion
+- MySQL 8.0 (aiomysql) + Qdrant (dense+sparse) + local storage or Alibaba OSS + Redis; ingestion runs in a dedicated worker process (leases, retries, fenced publish)
 
 ## Architecture
 
@@ -70,7 +70,7 @@ flowchart TB
 
 ## Quick Start
 
-Prerequisites: Python 3.11+, Node.js 20+ (Vite 8 requires >=20.19 or 22.12+), Docker.
+Prerequisites: Python 3.11+, Node.js ^20.19 or >=22.12 (Vite 8 requirement), Docker.
 
 ### One-command full stack (recommended, no Alibaba account needed)
 
@@ -114,7 +114,7 @@ Three steps: **① generate an access token** (the "MCP 接入" panel at the bot
 **Host dev mode** — dependencies via `docker compose up -d`, API on your machine:
 
 ```bash
-uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.0"   # no clone needed
+uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.0"   # requires the v1.0.0 tag to be published
 # or inside the repo: pip install -e ".[mcp]"
 ```
 
@@ -138,8 +138,9 @@ One entry point once the package is installed (no extra dependencies; `deeprag -
 
 | Command | What it does |
 |---|---|
-| `deeprag init-db` | Create the MySQL schema, idempotent (tables + missing columns/indexes on existing tables + runtime DDL) |
+| `deeprag init-db` | Create/upgrade the MySQL schema, idempotently applying pending migrations tracked in `schema_migrations` (currently 001–004) |
 | `deeprag seed` | Seed the 48 demo documents into the default KB (skipped if the KB is not empty) |
+| `deeprag worker` | Run the dedicated ingestion worker polling `indexing_jobs` (leases, retries, fenced publish; same as `python -m apps.worker.runner`) |
 | `deeprag eval run [--only all\|retrieval\|crag] [--resumable] [--max-q N]` | golden ablation trial, report written to `docs/trials/` |
 | `deeprag eval aggregate [--v2] [trial_id …]` | aggregate trial CSVs into the mean±std baseline table |
 | `deeprag eval calibrate-rerank [--pos-n N]` | rerank-score threshold calibration — **required after changing the rerank model** |
@@ -200,11 +201,12 @@ curl -X POST http://localhost:8000/api/v1/query \
 - [ ] **Pending decision: summarization handling before the full LongBench run** — the 4 summarization datasets are 34% of questions / ~52% of LLM cost and structurally mismatch the "top-5 chunks after rerank" evidence supply (kb_grounded 11/60): bigger context budget / map-reduce / label as a known weakness and run QA-only
 - [ ] Reranker-side optimization: the remaining colloquial-question gap is localized to cross-encoder scoring (docs retrieved but scored <0.30) → local reranker / per-question threshold calibration
 - [ ] Long-term memory A/B re-evaluation (code retained, off by default)
-- [x] English UI (i18n) (20261207, community PR #9: dependency-free bilingual dictionary, Chinese default unchanged)
+- [x] English UI (i18n) (20261207, community PR #9: dependency-free bilingual dictionary; initial language follows `navigator.language`, falling back to Chinese when unmatched)
 - [ ] Full LongBench results written into this README (harness ready; see the summarization decision above)
 
 ## Docs
 
 - [Baseline](docs/trials/baseline.md) · [Design](DESIGN.md) · [Trials archive](docs/trials/)
+- [v1.0 release acceptance record](docs/V1_RELEASE_ACCEPTANCE.md) (Chinese; actual verification scope, known limitations, and the deferred 1.0.1 fix)
 
 If DeepRAG helps your RAG engineering or learning, please consider giving it a **Star ⭐**.
