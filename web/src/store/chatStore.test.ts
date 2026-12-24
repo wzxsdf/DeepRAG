@@ -78,3 +78,50 @@ describe("chatStore 生命周期(WP-05)", () => {
     expect(useChatStore.getState().isLoading).toBe(false)
   })
 })
+
+
+describe("FIX-07: 历史加载竞态与停止语义", () => {
+  it("迟到的历史响应在代次推进后被完全丢弃(不覆盖新消息/不回绑旧session)", async () => {
+    let resolveMessages: (v: any[]) => void = () => {}
+    const messagesSpy = vi.spyOn(await import("@/api/chat"), "chatApi", "get").mockReturnValue({
+      messages: () => new Promise((res) => { resolveMessages = res }),
+      conversations: async () => [], removeConversation: async () => ({}),
+    } as any)
+
+    const loadPromise = useChatStore.getState().loadConversation("conv-stale")
+    // await期间用户发新消息+推进代次(模拟发送/切换)
+    useChatStore.setState({ messages: [
+      { id: "new-1", role: "user", content: "新消息", timestamp: new Date() },
+      { id: "new-2", role: "assistant", content: "新回答", timestamp: new Date() },
+    ], currentSessionId: "conv-live" })
+    useChatStore.getState().newChat()  // epoch+1且清空(再发消息的场景由requestEpoch守卫覆盖)
+
+    resolveMessages([
+      { role: "user", content: "旧问题", created_at: "2026-01-01T00:00:00", metadata: { mode: "agent" } },
+      { role: "assistant", content: "旧回答", created_at: "2026-01-01T00:00:01", metadata: { source: "kb_grounded" } },
+    ])
+    const result = await loadPromise
+    expect(result).toBe(false) /* 迟到历史必须被丢弃 */
+    expect(useChatStore.getState().currentSessionId).toBeNull() /* 不得把旧session写回 */
+    messagesSpy.mockRestore()
+  })
+
+  it("代次未推进时历史正常回填, user消息恢复原mode(metadata)", async () => {
+    const messagesSpy = vi.spyOn(await import("@/api/chat"), "chatApi", "get").mockReturnValue({
+      messages: async () => [
+        { role: "user", content: "agent问题", created_at: "2026-01-01T00:00:00", metadata: { mode: "agent" } },
+        { role: "assistant", content: "回答", created_at: "2026-01-01T00:00:01",
+          metadata: { source: "kb_grounded", grounded: true, retry_count: 1, citations: [{ chunk_id: "c1" }] } },
+      ],
+      conversations: async () => [], removeConversation: async () => ({}),
+    } as any)
+    const ok = await useChatStore.getState().loadConversation("conv-mode")
+    expect(ok).toBe(true)
+    const msgs = useChatStore.getState().messages
+    expect(msgs).toHaveLength(2)
+    expect(msgs[0].mode).toBe("agent") /* FIX-07: 原mode恢复 — 重试不再回退kb */
+    expect(msgs[1].grounded).toBe(true) /* 引用恢复不回退 */
+    expect(msgs[1].citationCount).toBe(1)
+    messagesSpy.mockRestore()
+  })
+})

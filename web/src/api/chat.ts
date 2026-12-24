@@ -67,7 +67,8 @@ export const chatApi = {
 /** SSE 流式问答: step(节点中间结果) + thought(Agent检索推理) + token(生成逐字) 回调 + done.
  *  WP-05: error事件→Promise拒绝(前端按错误收尾; 基线error事件会被静默忽略导致挂起等待). */
 export async function streamQuery(
-  body: { question: string; conversation_id?: string; kb_ids?: string[]; mode?: string },
+  body: { question: string; conversation_id?: string; kb_ids?: string[]; mode?: string;
+          regenerate?: boolean },  // FIX-07: 重新生成(后端不重复存user, 替换末条assistant)
   onStep: (s: StepEvent) => void,
   onThought: (t: ThoughtEvent) => void,
   onToken: (tok: string) => void,

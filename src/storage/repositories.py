@@ -570,6 +570,27 @@ class ConversationRepository:
             "DELETE FROM conversation_messages WHERE conversation_id=%s AND user_id=%s",
             conversation_id, user_id)
 
+    async def replace_last_assistant(self, conversation_id: str, user_id: str, content: str,
+                                     metadata: dict | None = None) -> int:
+        """FIX-07: 重新生成语义 — 原子替换最后一条assistant回答(不重复存user, 不追加多条assistant).
+        返回1=替换了旧行, 0=无assistant行(上次未持久化, 如停止在done前) → 调用方改走插入.
+        派生表包装: MySQL不允许UPDATE直接子查询同表LIMIT."""
+        import json as _json
+        meta_text = _json.dumps(metadata, ensure_ascii=False) if metadata else None
+        replaced = await self._m.execute(
+            "UPDATE conversation_messages SET content=%s, metadata=%s WHERE id = "
+            "(SELECT id FROM (SELECT id FROM conversation_messages WHERE conversation_id=%s "
+            "AND user_id=%s AND role='assistant' ORDER BY id DESC LIMIT 1) AS last_row)",
+            content, meta_text, conversation_id, user_id)
+        return replaced
+
+    async def owns_conversation(self, conversation_id: str, user_id: str) -> bool:
+        """FIX-07: 会话归属校验(regenerate入口防跨用户替换他人会话)."""
+        r = await self._m.fetchrow(
+            "SELECT COUNT(*) AS c FROM conversation_messages WHERE conversation_id=%s AND user_id=%s",
+            conversation_id, user_id)
+        return bool(r and r["c"])
+
     async def count_distinct_conversations(self) -> int:
         r = await self._m.fetchrow("SELECT COUNT(DISTINCT conversation_id) AS c FROM conversation_messages")
         return (r or {}).get("c", 0)

@@ -287,8 +287,14 @@ export const useChatStore = create<ChatState>()(
   // WP-05: 切会话先abort活动流(旧流事件失效); metadata回填source/grounded/citations — 刷新后引用可恢复
   loadConversation: async (id) => {
     get().abortActive();
+    // FIX-07: 异步历史加载带epoch守卫 — await前后校验请求代次;
+    // 用户在等待期间发送/切换/新对话/登出后, 迟到的历史响应完全丢弃(不再覆盖新消息/回绑旧session)
+    const epoch = get().requestEpoch;
     try {
       const msgs = await chatApi.messages(id);
+      if (get().requestEpoch !== epoch) {
+        return false; // 代次已推进: 本次历史响应作废
+      }
       const messages: ChatMessage[] = msgs.map((m: any, i: number) => {
         const meta = m.metadata || {};
         return {
@@ -297,6 +303,8 @@ export const useChatStore = create<ChatState>()(
           content: m.content,
           timestamp: new Date(m.created_at),
           sources: [],
+          // FIX-07: 恢复原mode(user消息metadata记录发送时模式) — 重试不再一律回退kb
+          ...(m.role === 'user' && meta.mode ? { mode: meta.mode as string } : {}),
           source: meta.source,
           grounded: meta.grounded,
           retryCount: meta.retry_count,
@@ -304,6 +312,9 @@ export const useChatStore = create<ChatState>()(
           citations: Array.isArray(meta.citations) ? meta.citations : [],
         };
       });
+      if (get().requestEpoch !== epoch) {
+        return false; // 双重校验: set前再查一次(await后到set之间的同步间隙也覆盖)
+      }
       set({ messages, currentSessionId: id, error: null });
       localStorage.setItem('chat-current-session', id);
       return true;

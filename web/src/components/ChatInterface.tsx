@@ -412,7 +412,7 @@ export function ChatInterface() {
   // override: 欢迎屏卡片一键发送(直接指定问题与kb模式, 不经输入框)
   // WP-05: epoch守卫 — 新对话/切会话/登出后, 旧流的迟到事件不得写回(避免旧session重新绑回/永久streaming)
   const handleSendMessage = async (override?: { text?: string; mode?: ChatMode },
-                                   opts?: { skipUserMessage?: boolean }) => {
+                                   opts?: { skipUserMessage?: boolean; regenerate?: boolean }) => {
     const question = (override?.text ?? currentInput).trim();
     const sendMode = override?.mode ?? mode;
     if (!question || isLoading || isStreaming) return;
@@ -429,12 +429,16 @@ export function ChatInterface() {
 
     const epoch = useChatStore.getState().requestEpoch;
     const isCurrent = () => useChatStore.getState().requestEpoch === epoch;
+    // FIX-07: regenerate是后端可认知语义 — 有会话归属时后端不重复存user、替换末条assistant;
+    // 无会话(上次未成功建会话)则按普通发送落库(本地已有用户气泡, 仍skipUserMessage防本地重复)
+    const canRegenerate = !!opts?.regenerate && !!useChatStore.getState().currentSessionId;
     const runStream = (convId: string | null) =>
       streamQuery(
         {
           question,
           conversation_id: convId || undefined,
           mode: sendMode,
+          ...(canRegenerate ? { regenerate: true } : {}),
           // 仅知识库模式携带勾选范围(空=全部可见库, 后端逐个校验可见性)
           ...(sendMode === 'kb' && selectedKbIds.length > 0 ? { kb_ids: selectedKbIds } : {})
         },
@@ -506,8 +510,9 @@ export function ChatInterface() {
     }
   };
 
-  // WP-05: 重试/重新生成最后一条回答 — 保持原问题/会话归属/模式, 不重复插入用户消息
-  // (重试是用户显式点击发起, 会产生一次新的后端请求)
+  // WP-05 + FIX-07: 重试/重新生成最后一条回答 — 保持原问题/会话归属/模式, 不重复插入用户消息.
+  // FIX-07: regenerate=true → 后端不重复存user且替换末条assistant(刷新后无重复历史);
+  // mode取自消息记录(历史恢复的mode来自服务端metadata), 原agent/quick问题不再一律回退kb
   const handleRetry = () => {
     if (isLoading || isStreaming) return;
     const msgs = useChatStore.getState().messages;
@@ -517,7 +522,8 @@ export function ChatInterface() {
     removeMessage(lastAssistant.id);
     isNearBottomRef.current = true;
     handleSendMessage({ text: lastUser.content, mode: (lastUser.mode as ChatMode) || 'kb' },
-                      { skipUserMessage: true });
+                      { skipUserMessage: true,
+                        regenerate: !!useChatStore.getState().currentSessionId });
   };
 
   // 停止生成

@@ -43,9 +43,11 @@ async def _resolve_query_kb_ids(kb_ids: list[str] | None, user_id: str, mysql: M
     return visible or [NO_VISIBLE_KB_SENTINEL]
 
 
-async def _load_history(mysql, conv_id, user_id: str | None = None):
+async def _load_history(mysql, conv_id, user_id: str | None = None,
+                        trim_trailing_assistant: bool = False):
     # ponytail: 取原始消息→重组为[{question,answer}]对(供CRAG多轮理解指代). 建表已由lifespan ensure_schema
     # P3: user_id按归属过滤 — 复用他人conversation_id不再能读其历史(防越权注入prompt)
+    # FIX-07: trim_trailing_assistant=regenerate — 被替换的最后一条旧回答不进上下文
     msgs = await ConversationRepository(mysql).load_history(conv_id, user_id=user_id)
     history, last_user = [], None
     for m in msgs:
@@ -54,6 +56,8 @@ async def _load_history(mysql, conv_id, user_id: str | None = None):
         elif m.role == "assistant" and last_user:
             history.append({"question": last_user, "answer": m.content})
             last_user = None
+    if trim_trailing_assistant and history:
+        history.pop()
     return history
 
 
@@ -82,12 +86,26 @@ def _schedule_memory_write(memory_queue, user_id: str, question: str, answer: st
     asyncio.create_task(memory_queue.enqueue(user_id, question, answer, source))
 
 
-async def _persist(mysql, conv_id, user_id, question, ans, metadata: dict | None = None):
-    # ponytail: 共享池不再connect/close; 落用户问+助手答两条
-    # WP-05: metadata持久化source/grounded/citations — 刷新后历史能恢复引用卡片与来源徽章
+async def _persist(mysql, conv_id, user_id, question, ans, metadata: dict | None = None,
+                   *, mode: str | None = None, save_user: bool = True,
+                   replace_last_assistant: bool = False):
+    """落库一轮对话. FIX-07: ①user/assistant的metadata都记mode(历史恢复原模式, 重试不再一律回退kb);
+    ②regenerate=true时不重复存user、替换(而非追加)最后一条assistant — 刷新后无重复历史.
+    替换未命中(上次停止在done前未落库)则照常插入assistant行."""
+    # ponytail: 共享池不再connect/close; WP-05: metadata持久化source/grounded/citations
     repo = ConversationRepository(mysql)
-    await repo.save_message(conv_id, user_id, "user", question)
-    await repo.save_message(conv_id, user_id, "assistant", ans, metadata=metadata)
+    if save_user:
+        await repo.save_message(conv_id, user_id, "user", question,
+                                metadata={"mode": mode} if mode else None)
+    assistant_meta = dict(metadata or {})
+    if mode:
+        assistant_meta.setdefault("mode", mode)
+    if replace_last_assistant:
+        replaced = await repo.replace_last_assistant(conv_id, user_id, ans,
+                                                     metadata=assistant_meta or None)
+        if replaced:
+            return
+    await repo.save_message(conv_id, user_id, "assistant", ans, metadata=assistant_meta or None)
 
 
 def _answer_metadata(values: dict) -> dict:
@@ -104,12 +122,22 @@ def _answer_metadata(values: dict) -> dict:
     }
 
 
+async def _require_conversation_owner(mysql, conv_id: str, user_id: str) -> None:
+    """FIX-07: regenerate只允许会话owner — 跨用户携带他人conversation_id重生成=越权改写其历史."""
+    from fastapi import HTTPException
+
+    from src.storage.repositories import ConversationRepository
+    if not await ConversationRepository(mysql).owns_conversation(conv_id, user_id):
+        raise HTTPException(404, "会话不存在")  # 与消息列表端点同文案(不泄露他人会话存在性)
+
+
 class QueryRequest(BaseModel):
     question: str
     tenant_id: str = "default"  # 已废弃(P3): tenant从JWT→users表贯通, 请求值被忽略(防跨租户伪造)
     kb_ids: list[str] | None = None  # 限定检索的知识库(None/空=全部可见库)
     conversation_id: str | None = None
     mode: str = "quick"  # ponytail: quick/kb/agent, 用户显式选(取代LLM意图识别)
+    regenerate: bool = False  # FIX-07: 重新生成语义 — 必须带conversation_id; 不重复存user, 替换末条assistant
 
 
 _ALLOWED_MODES = {"quick", "kb", "agent"}
@@ -133,6 +161,8 @@ def _validate_query_input(req: QueryRequest) -> None:
         raise HTTPException(422, "kb_id非法")
     if req.conversation_id and len(req.conversation_id) > 64:
         raise HTTPException(422, "conversation_id非法(超长)")
+    if req.regenerate and not req.conversation_id:
+        raise HTTPException(422, "重新生成必须携带conversation_id(后端替换末条回答, 不重复存问题)")
 
 
 class Citation(BaseModel):
@@ -202,7 +232,10 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
     conv_id = req.conversation_id or str(uuid.uuid4())
     user_id = user["user_id"]
     tenant_id = user["tenant_id"]
-    history = await _manage_history(memory_manager, await _load_history(mysql, conv_id, user_id))
+    if req.regenerate:  # FIX-07: 重新生成=后端可认知语义(必须归属本人会话)
+        await _require_conversation_owner(mysql, conv_id, user_id)
+    history = await _manage_history(memory_manager, await _load_history(
+        mysql, conv_id, user_id, trim_trailing_assistant=req.regenerate))
     # P0修复(20261204): 空kb_ids不再直通"不限库", 服务端解析为可见库显式列表(含哨兵兜底)
     resolved_kb_ids = await _resolve_query_kb_ids(req.kb_ids, user_id, mysql)
 
@@ -247,7 +280,8 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
     ver = values.get("verification") or {}
     try:
         await _persist(mysql, conv_id, user_id, req.question, values.get("generation", ""),
-                       metadata=_answer_metadata(values))
+                       metadata=_answer_metadata(values), mode=req.mode,
+                       save_user=not req.regenerate, replace_last_assistant=req.regenerate)
     except Exception as e:
         # 存储抖动不应打断已生成的回答: 记日志后照常返回(会话缺这一轮, 而不是整问报错)
         log.warning("conversation_persist_failed", error=type(e).__name__, msg=str(e))
@@ -290,7 +324,10 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
     conv_id = req.conversation_id or str(uuid.uuid4())
     user_id = user["user_id"]
     tenant_id = user["tenant_id"]
-    history = await _manage_history(memory_manager, await _load_history(mysql, conv_id, user_id))
+    if req.regenerate:  # FIX-07: 重新生成=后端可认知语义(必须归属本人会话)
+        await _require_conversation_owner(mysql, conv_id, user_id)
+    history = await _manage_history(memory_manager, await _load_history(
+        mysql, conv_id, user_id, trim_trailing_assistant=req.regenerate))
     resolved_kb_ids = await _resolve_query_kb_ids(req.kb_ids, user_id, mysql)
     cfg = {"configurable": {"thread_id": conv_id}}  # ponytail: P0 checkpoint修复 — 复用conversation_id
 
@@ -349,7 +386,8 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
         values = state_acc
         try:
             await _persist(mysql, conv_id, user_id, req.question, values.get("generation", ""),
-                           metadata=_answer_metadata(values))
+                           metadata=_answer_metadata(values), mode=req.mode,
+                           save_user=not req.regenerate, replace_last_assistant=req.regenerate)
         except Exception as e:
             # 存储抖动不应打断已生成的回答: 记日志后done事件照发(token已推完, 缺done前端只会挂起)
             log.warning("conversation_persist_failed", error=type(e).__name__, msg=str(e))

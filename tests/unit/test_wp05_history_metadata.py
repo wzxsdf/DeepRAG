@@ -92,10 +92,11 @@ async def test_migration_003_adds_metadata_column():
     m = FakeMigMySQL({"id", "conversation_id", "user_id", "role", "content", "created_at"})
     await _m003_message_metadata(m)
     assert any("ADD COLUMN metadata" in s for s in m.executes)
-    # 幂等: 已有列不再ALTER
+    # 幂等: 已有列不再ALTER(FIX-02后迁移会先兜底CREATE TABLE IF NOT EXISTS, 但不重复ALTER/不重建已有表)
     m2 = FakeMigMySQL({"id", "metadata"})
     await _m003_message_metadata(m2)
-    assert m2.executes == []
+    assert not any("ADD COLUMN metadata" in s for s in m2.executes), "已有metadata列不得重复ALTER"
+    assert all("CREATE TABLE" in s for s in m2.executes), "仅允许幂等的兜底建表语句"
 
 
 @pytest.mark.asyncio
@@ -108,3 +109,66 @@ async def test_persist_writes_metadata_for_assistant_answer():
                    metadata={"source": "kb_grounded", "grounded": True, "retry_count": 0, "citations": []})
     assert m.inserts[0][2] == "user" and m.inserts[0][4] is None
     assert m.inserts[1][2] == "assistant" and json.loads(m.inserts[1][4])["source"] == "kb_grounded"
+
+
+# ---------- FIX-07: regenerate持久化语义(不重复存user, 替换末条assistant, mode入metadata) ----------
+
+
+@pytest.mark.asyncio
+async def test_persist_records_mode_for_user_and_assistant():
+    """FIX-07: user/assistant的metadata都记mode — 历史恢复原模式(旧实现重试一律回退kb)."""
+    from apps.api.query import _persist
+
+    m = FakeConvMySQL()
+    await _persist(m, "conv1", "user_a", "问题", "回答",
+                   metadata={"source": "kb_grounded"}, mode="agent")
+    assert m.inserts[0][2] == "user" and "agent" in (m.inserts[0][4] or "")
+    assert m.inserts[1][2] == "assistant" and "agent" in (m.inserts[1][4] or "")
+
+
+@pytest.mark.asyncio
+async def test_persist_regenerate_skips_user_and_replaces_last_assistant():
+    """FIX-07: regenerate — 不再INSERT user(重复历史根因); replace命中1行→不追加assistant."""
+    from apps.api.query import _persist
+
+    class ReplaceMySQL(FakeConvMySQL):
+        def __init__(self, replaced_rows):
+            super().__init__()
+            self._replaced = replaced_rows
+            self.replace_args = None
+
+        async def execute(self, sql, *args):
+            if "UPDATE conversation_messages SET content" in sql:
+                self.replace_args = args
+                return self._replaced
+            return await super().execute(sql, *args)
+
+    m = ReplaceMySQL(replaced_rows=1)
+    await _persist(m, "conv1", "user_a", "问题", "新回答", metadata={"source": "kb_grounded"},
+                   mode="agent", save_user=False, replace_last_assistant=True)
+    assert not any(i[2] == "user" for i in m.inserts), "重试后不得再存一条user(刷新出现重复历史)"
+    assert m.inserts == [], "替换命中时不得再追加assistant行"
+    assert m.replace_args is not None and "agent" in (m.replace_args[1] or "")
+
+
+@pytest.mark.asyncio
+async def test_persist_regenerate_falls_back_to_insert_when_no_assistant_row():
+    """上次停止在done前未落库(无assistant行) → 替换0行 → 回退插入assistant(历史不丢这轮回答)."""
+    from apps.api.query import _persist
+
+    class ReplaceMySQL(FakeConvMySQL):
+        def __init__(self):
+            super().__init__()
+            self.replaced = None
+
+        async def execute(self, sql, *args):
+            if "UPDATE conversation_messages SET content" in sql:
+                self.replaced = 0
+                return 0
+            return await super().execute(sql, *args)
+
+    m = ReplaceMySQL()
+    await _persist(m, "conv1", "user_a", "问题", "回答", mode="kb",
+                   save_user=False, replace_last_assistant=True)
+    assert m.replaced == 0
+    assert [i[2] for i in m.inserts] == ["assistant"], "0行替换必须回退为插入assistant"
