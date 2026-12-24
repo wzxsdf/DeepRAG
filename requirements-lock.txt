@@ -1,3 +1,8 @@
+# 可复现运行时依赖锁(FIX-01, 20261223重生成; 验收发现带本机路径/Windows-only裸包致Linux构建失败)
+# 生成方式: 隔离venv `pip install .[mcp]` 后 `pip freeze`, 再做两处清理:
+#   1) 删除 deeprag 自身(@ file:///E:/DeepRAG editable元数据不入库; 项目本体由 `pip install --no-deps .` 单独安装)
+#   2) Windows-only 包补 sys_platform marker(pywin32来自portalocker的Windows传递依赖)
+# 升级依赖: 重跑上述步骤并过 Linux 容器安装验证(`docker run python:<pin>-slim pip install -r requirements-lock.txt`)
 aiomysql==0.3.2
 aliyun-python-sdk-core==2.16.1
 aliyun-python-sdk-kms==2.16.5
@@ -13,7 +18,6 @@ charset-normalizer==3.5.3
 click==8.5.1
 crcmod==1.7
 cryptography==51.0.1
-deeprag @ file:///E:/DeepRAG
 distro==1.9.0
 ecdsa==0.19.2
 fastapi==0.168.4
@@ -83,7 +87,7 @@ PyMySQL==1.2.4
 python-dotenv==1.2.4
 python-jose==3.5.0
 python-multipart==0.0.37
-pywin32==312
+pywin32==312; sys_platform == "win32"
 PyYAML==6.0.5
 qdrant-client==1.21.0
 redis==8.2.1

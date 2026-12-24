@@ -18,19 +18,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      # 最小依赖闭包: 仅单测(tests/unit)实际导入的模块, 避免安装sentence-transformers/docling等重依赖
-      # 新单测引入新import时在此追加
-      # 20261126评审修复单测追加: langgraph+langchain(graph降级路径假对象测试), oss2(OssStore to_thread测试)
-      # 20261127 P3多租户单测追加: fastapi(HTTPException/依赖)+passlib+python-jose(auth)+aiomysql(repositories→mysql)
-      # 20261204 kb范围收敛单测追加: sse-starlette(首次有单测import apps.api.query)
-      # 20261223 WP-09追加: PyMuPDF(fitz, WP-03集成smoke/入库解析), redis已有; mcp未进单测闭包
-      - name: Install test deps
+      # FIX-01(20261223): 单测与锁文件同源安装(原手工清单未钉版, 与锁漂移); 全量锁含全部单测依赖
+      # (20261126评审追加langgraph+langchain/oss2, 20261127追加fastapi+passlib+python-jose+aiomysql,
+      #  20261204追加sse-starlette, 20261223追加PyMuPDF — 均已含在requirements-lock.txt闭包内)
+      - name: Install test deps (pinned lock)
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pytest-asyncio ruff \
-            pydantic pydantic-settings structlog redis jieba python-dotenv \
-            qdrant-client httpx langgraph langchain oss2 \
-            fastapi passlib python-jose aiomysql sse-starlette PyMuPDF
+          pip install -r requirements-lock.txt
+          pip install pytest pytest-asyncio ruff
 
       # 20261207 lint口径对齐pyproject(原只跑E9,F兜底): 项目规则E,F,I,N,W全开(src+apps+tests)
       - name: Lint (project rules from pyproject)
@@ -47,13 +42,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install test deps
+      - name: Install test deps (pinned lock)
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pytest-asyncio ruff `
-            pydantic pydantic-settings structlog redis jieba python-dotenv `
-            qdrant-client httpx langgraph langchain oss2 `
-            fastapi passlib python-jose aiomysql sse-starlette PyMuPDF
+          pip install -r requirements-lock.txt
+          pip install pytest pytest-asyncio ruff
       - name: Unit tests
         run: python -m pytest tests -q
 
@@ -107,6 +100,9 @@ jobs:
       MYSQL_DB: deeprag
       MYSQL_USER: deeprag
       MYSQL_PASSWORD: deeprag_dev
+      # FIX-02: 迁移集成测试(test_migrations_real_mysql)在随机独立库上跑, 需root建库/drop库权限
+      MYSQL_IT_ROOT_USER: root
+      MYSQL_IT_ROOT_PASSWORD: root
       QDRANT_HOST: "http://127.0.0.1"
       QDRANT_PORT: "6333"
       JWT_SECRET: "it-secret-not-for-prod"
