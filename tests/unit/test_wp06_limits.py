@@ -5,6 +5,7 @@
 离线测试: 假graph(调用计数+可编程慢速)/假Request流式chunk, 不调付费模型."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -295,3 +296,113 @@ async def test_local_put_empty_body_400(tmp_path, monkeypatch):
     with pytest.raises(HTTPException) as ei:
         await ul.put_local_object("raw/v/v.pdf", FakeStreamRequest([], exp=exp, sig=sig), store)
     assert ei.value.status_code == 400
+
+
+# ---------- 6. FIX-06: 永不产出的流必须被deadline结束(不是只在事件到达后比较时钟) ----------
+
+
+class HungStreamGraph:
+    """astream永不产出(模型/图调用真正挂起) — 旧实现会永久卡死在__anext__."""
+
+    def __init__(self):
+        self.closed = False
+
+    async def astream(self, state, config=None, stream_mode=None):
+        try:
+            await asyncio.Event().wait()  # 永不set → 永不产出
+        except asyncio.CancelledError:
+            self.closed = True            # aclose()必须能取消上游(finalize资源)
+            raise
+        yield "updates", {}               # pragma: no cover(不可达)
+
+
+@pytest.mark.asyncio
+async def test_stream_hung_graph_deadline_ends_with_error(monkeypatch):
+    import time as _time
+
+    from apps.api import query as q
+    from src.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "query_deadline_seconds", 0.2)
+    g = HungStreamGraph()
+    started = _time.monotonic()
+    resp = await q.query_stream(QueryRequest(question="q"),
+                                user={"user_id": "u1", "tenant_id": "default"}, graph=g,
+                                mysql=FakeQMySQL(), memory_manager=None, memory_queue=None)
+    events = []
+    async for ev in resp.body_iterator:
+        events.append(ev)
+    elapsed = _time.monotonic() - started
+    kinds = [e["event"] for e in events]
+    assert kinds and kinds[-1] == "error", "挂死的图必须在deadline内以error事件收尾"
+    assert elapsed < 3, f"deadline必须对'无事件等待'生效, 实际耗时{elapsed:.2f}s(不得无限占连接)"
+    assert "done" not in kinds, "超时不得补发done"
+    assert g.closed, "超时后必须关闭上游生成器(finalize资源, 不吞取消)"
+
+
+@pytest.mark.asyncio
+async def test_stream_normal_flow_unaffected_by_deadline_wrapper(monkeypatch):
+    """FIX-06回归: 正常流(持续产出)不受anext限时影响, step→done完整收尾."""
+    from apps.api import query as q
+    from src.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "query_deadline_seconds", 30)
+
+    class NormalGraph:
+        async def astream(self, state, config=None, stream_mode=None):
+            yield "updates", {"retrieve": {"documents": []}}
+            yield "custom", {"tag": "token", "text": "答"}
+            yield "updates", {"generate": {"generation": "答"}}
+
+    resp = await q.query_stream(QueryRequest(question="q"),
+                                user={"user_id": "u1", "tenant_id": "default"}, graph=NormalGraph(),
+                                mysql=FakeQMySQL(), memory_manager=None, memory_queue=None)
+    kinds = [e["event"] for e in [ev async for ev in resp.body_iterator]]
+    assert "step" in kinds and "token" in kinds, "正常流事件完整"
+    assert kinds[-1] == "done", "正常流以done收尾"
+
+
+# ---------- 7. FIX-06: 登录/注册限流器键表有界(不同email/IP不得无界累积) ----------
+
+
+def test_login_limiter_keys_bounded_under_anonymous_flood(monkeypatch):
+    from apps.api import ratelimit as rl
+
+    class FakeReq:
+        def __init__(self, ip):
+            self.client = SimpleNamespace(host=ip)
+
+    monkeypatch.setattr(rl, "_now", lambda: 1000.0)  # 假时钟: 窗口外事件立即过期
+    limiter = rl.get_login_limiter()
+    limiter._events.clear()
+    for i in range(5000):  # 数千个不同email/IP
+        rl.enforce_login_rate(FakeReq(f"10.0.{i // 256}.{i % 256}"), f"user{i}@x.com")
+    assert len(limiter._events) <= 10000, "键表必须有界(gc清理过期空键)"
+    # 窗口内真实失败积累: 同一key打满后再GC, 活键保留
+    rl.reset_login_limiters_for_test() if hasattr(rl, "reset_login_limiters_for_test") else None
+    limiter._events.clear()
+    monkeypatch.setattr(rl, "_now", lambda: 1000.0)
+    key = rl.enforce_login_rate(FakeReq("10.0.0.1"), "victim@x.com")
+    for _ in range(5):
+        rl.record_login_failure(key)
+    limiter.gc()
+    assert key in limiter._events and limiter._events[key], "窗口内活跃键不得被gc误删"
+
+
+def test_register_limiter_keys_bounded_under_ip_flood(monkeypatch):
+    from apps.api import ratelimit as rl
+
+    class FakeReq:
+        def __init__(self, ip):
+            self.client = SimpleNamespace(host=ip)
+
+    monkeypatch.setattr(rl, "_now", lambda: 2000.0)
+    limiter = rl.get_register_limiter()
+    limiter._events.clear()
+    for i in range(5000):  # 每次注册都record — 键表最易膨胀
+        try:
+            rl.enforce_register_rate(FakeReq(f"10.1.{i // 256}.{i % 256}"))
+        except Exception:
+            pass
+    assert len(limiter._events) <= 10000, "注册键表必须有界"
+    assert all(v for v in limiter._events.values()), "保留的键都应是窗口内活跃事件"

@@ -1,5 +1,6 @@
 # ponytail: /query + /query/stream(SSE Agent节点进度流) + 多轮持久化(带user_id). 经Repository
 import asyncio
+import contextlib
 import json
 import uuid
 
@@ -302,26 +303,49 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
         from src.core.config import get_settings
         deadline = get_settings().query_deadline_seconds
         started = _time.monotonic()
-        async for mode, data in graph.astream(
+        aiter = graph.astream(
             {"question": req.question, "query": req.question, "tenant_id": tenant_id,
              "retry_count": 0, "documents": [], "search_decision": "", "generation": "", "verification": None,
              "conversation_history": history, "kb_ids": resolved_kb_ids, "intent": "", "source": "",
              "mode": req.mode, "safety": "allow", "user_id": user_id, "memory_context": ""},
-            config=cfg, stream_mode=["updates", "custom"]):
-            if deadline and _time.monotonic() - started > deadline:
-                yield {"event": "error", "data": json.dumps(
-                    {"message": f"查询超时(>{deadline}s), 请缩小问题范围或稍后再试"}, ensure_ascii=False)}
-                return  # WP-06: 流式超时必须可收尾(客户端收到error事件而非挂死)
-            if mode == "custom":
-                # ponytail: tag==token 的custom事件(生成器逐字)走独立token事件, 其余(Agent检索)走thought
-                tag = data.get("tag") if isinstance(data, dict) else None
-                yield {"event": "token" if tag == "token" else "thought", "data": json.dumps(data, ensure_ascii=False)}
-            elif mode == "updates":
-                for node, update in (data or {}).items():
-                    # ponytail: 返回空dict的节点(如pre_rewrite直通)在updates流里是None — update(None)会崩
-                    if update:
-                        state_acc.update(update)  # 最终state累积(替代aget_state)
-                    yield {"event": "step", "data": json.dumps({"node": node, **_step_detail(node, update or {})}, ensure_ascii=False)}
+            config=cfg, stream_mode=["updates", "custom"]).__aiter__()
+        try:
+            while True:
+                # FIX-06: deadline必须对"无事件等待"生效 — 旧实现只在事件到达后比较时钟,
+                # 图/模型调用真正挂起时循环卡死在__anext__, 连接无限占用(CHANGELOG声称的
+                # '以error事件收尾'从未在挂起场景成立)。对anext本身限时, 剩余时间为超时窗。
+                remaining = None
+                if deadline:
+                    remaining = deadline - (_time.monotonic() - started)
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError()
+                try:
+                    if deadline:
+                        mode, data = await asyncio.wait_for(aiter.__anext__(), timeout=remaining)
+                    else:
+                        mode, data = await aiter.__anext__()
+                except StopAsyncIteration:
+                    break
+                if mode == "custom":
+                    # ponytail: tag==token 的custom事件(生成器逐字)走独立token事件, 其余(Agent检索)走thought
+                    tag = data.get("tag") if isinstance(data, dict) else None
+                    yield {"event": "token" if tag == "token" else "thought", "data": json.dumps(data, ensure_ascii=False)}
+                elif mode == "updates":
+                    for node, update in (data or {}).items():
+                        # ponytail: 返回空dict的节点(如pre_rewrite直通)在updates流里是None — update(None)会崩
+                        if update:
+                            state_acc.update(update)  # 最终state累积(替代aget_state)
+                        yield {"event": "step", "data": json.dumps({"node": node, **_step_detail(node, update or {})}, ensure_ascii=False)}
+        except asyncio.TimeoutError:
+            with contextlib.suppress(Exception):
+                await aiter.aclose()  # 关闭上游生成器(finalize资源), 不吞取消
+            yield {"event": "error", "data": json.dumps(
+                {"message": f"查询超时(>{deadline}s), 请缩小问题范围或稍后再试"}, ensure_ascii=False)}
+            return  # WP-06/FIX-06: 流式超时必须可收尾(客户端收到error事件而非挂死)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                await aiter.aclose()  # 客户端断开: 关上游再上抛, 不吞取消
+            raise
         values = state_acc
         try:
             await _persist(mysql, conv_id, user_id, req.question, values.get("generation", ""),

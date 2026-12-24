@@ -45,19 +45,27 @@ class SlidingWindowLimiter:
             self._events.pop(key, None)
 
     def gc(self, max_keys: int = 10000):
-        """WP-06: 键总量防护 — 空键清理, 超过max_keys时激进收缩(防内存无界增长)."""
+        """键总量防护(WP-06; FIX-06加强) — 每次调用全量修剪: 窗口滚空的键即清除,
+        不再依赖'超过max_keys才清'与'键数恰好千整'的巧合触发(旧实现下匿名请求用不同
+        email/IP可无限累积空/过期键). 超过max_keys(全活跃)时丢最旧键, 内存有界.
+        单实例万级键的全量修剪为毫秒级, 登录/注册/查询路径每次调用都可承担."""
         now = _now()
         with self._lock:
+            for k in list(self._events.keys()):
+                times = self._events[k]
+                if times:
+                    cutoff = now - self.window_seconds
+                    times = [t for t in times if t > cutoff]
+                if times:
+                    self._events[k] = times
+                else:
+                    self._events.pop(k, None)
             if len(self._events) > max_keys:
-                for k in list(self._events.keys()):
-                    self._prune(k, now)
-                    if not self._events[k]:
-                        self._events.pop(k, None)
-            # 即便未超限, 也顺手清空键(窗口滚过后空列表不留)
-            if len(self._events) > 0 and len(self._events) % 1000 == 0:
-                for k in list(self._events.keys()):
-                    if not self._events[k]:
-                        self._events.pop(k, None)
+                # 仍超限(全是窗口内活跃键): 按最早事件时间丢最旧的键(有界优先于精确计数)
+                excess = len(self._events) - max_keys
+                oldest = sorted(self._events.items(), key=lambda kv: kv[1][0])[:excess]
+                for k, _ in oldest:
+                    self._events.pop(k, None)
 
 
 _login_limiter: SlidingWindowLimiter | None = None
@@ -87,9 +95,11 @@ def client_ip(request: Request) -> str:
 
 
 def enforce_login_rate(request: Request, email: str) -> str:
-    """登录前检查(邮箱,IP)失败计数, 超限429. 返回计数key供失败record/成功reset."""
+    """登录前检查(邮箱,IP)失败计数, 超限429. 返回计数key供失败record/成功reset.
+    FIX-06: 每次调用触发全局GC — 不同email/IP的匿名请求不得让键表无界增长."""
     limiter = get_login_limiter()
     key = f"{email.strip().lower()}|{client_ip(request)}"
+    limiter.gc()
     if not limiter.check(key):
         raise HTTPException(429, "登录尝试过于频繁，请稍后再试")
     return key
@@ -104,9 +114,11 @@ def reset_login(key: str):
 
 
 def enforce_register_rate(request: Request):
-    """注册前检查该IP请求配额, 超限429(每次注册请求都计数)."""
+    """注册前检查该IP请求配额, 超限429(每次注册请求都计数).
+    FIX-06: 每次调用触发全局GC(注册按请求计数, 键表最易膨胀)."""
     limiter = get_register_limiter()
     key = client_ip(request)
+    limiter.gc()
     if not limiter.check(key):
         raise HTTPException(429, "注册请求过于频繁，请稍后再试")
     limiter.record(key)
