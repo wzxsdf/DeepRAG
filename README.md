@@ -36,7 +36,7 @@ DeepRAG is a production-style **Agentic RAG** system implementing **CRAG (Correc
 - **Hybrid retrieval**: BGE-M3 dense + Qdrant native BM25 fused with weighted RRF, then Cross-Encoder (BGE-Reranker-v2-M3) reranking — ablated, with weights sweep archived
 - **Honest evaluation harness**: golden ablation baseline, independent cross-family LLM judge, unanswerable negative set measuring honest-refusal rate, chunk-resumable eval runner with bad-window circuit breaker
 - **Multi-user KB isolation**: forced JWT auth (fails fast without `JWT_SECRET`), login/register rate limiting, KB ownership (`owner_id`) — unresolved `kb_ids` are resolved server-side to "public + own private" so retrieval never crosses users; per-user cache keys
-- **Engineering**: FastAPI + SSE streaming, PyMuPDF parent-child chunking (small-to-big), MySQL/Qdrant/OSS/Redis, in-process async ingestion
+- **Engineering**: FastAPI + SSE streaming, PyMuPDF parent-child chunking (small-to-big), MySQL/Qdrant/OSS/Redis, resumable ingestion via a dedicated worker process (lease + retry + fenced publish)
 
 ## 🖼 界面一览
 
@@ -81,7 +81,7 @@ DeepRAG is a production-style **Agentic RAG** system implementing **CRAG (Correc
 
 ### 📄 文档处理
 - PyMuPDF 解析（页码+段落块保留）→ **父子分块（parent-child chunking）**→ child 命中、parent 上下文展开（small-to-big）
-- OSS 预签名直传，入库流水线 API 进程内异步
+- OSS 预签名直传；入库由独立 worker 进程执行（租约 + 指数退避重试 + fenced 原子发布，`WP-03`）
 
 ## 🧭 架构
 
@@ -157,7 +157,7 @@ bash start.sh                 # 一键: 入库worker + 后端:8000 + 前端:5173
 - **暴露面**：`docker-compose.full.yml` 的 MySQL/Redis/Qdrant **不再向宿主机/局域网发布端口**（20261223 起，仅内部网络；排障用 `docker compose exec`）。开发 compose（`docker-compose.yml`）的数据端口只绑 `127.0.0.1`。
 - **数据库/Redis/Qdrant 生产化**：公网全栈默认仍是 local 对象存储 + 可 seed 的快速体验路径；正式部署建议外部托管数据库、关闭 `SEED_DEMO`、改掉全部默认口令后再暴露 API/web。
 - **限流边界**：查询频率/日预算（WP-06）是**进程内**实现（1.0 单实例语义）；多副本部署需自换 Redis 计数后端，否则配额各自独立计。
-- **升级/迁移**：`deeprag init-db` 幂等（建表 + 迁移 001~003 按序应用，`schema_migrations` 表记录）；API 启动也会自动应用未执行的迁移（多副本由命名锁串行）。升级前请备份 MySQL（`mysqldump`）——迁移只前滚，不自动回滚。
+- **升级/迁移**：`deeprag init-db` 幂等（建表 + 迁移 001~004 按序应用，`schema_migrations` 表记录；004 为缓存世代 `cache_epochs` 表）；API 启动也会自动应用未执行的迁移（多副本由命名锁串行，超时可配 `MIGRATION_LOCK_TIMEOUT_SECONDS`）。升级前请备份 MySQL（`mysqldump`）——迁移只前滚，不自动回滚。
 
 > .env 默认按"宿主机起 API"方式配置（localhost + compose 同款密码 `deeprag_dev`）；若 API 也跑在容器里，把 host 改回服务名 `mysql` / `redis` / `http://qdrant`（docker-compose.full.yml 已自动处理）。
 
@@ -317,14 +317,14 @@ deeprag bench score --workspace data/bench/longbench/<目录>                 # 
 | 检索 | BGE-M3 dense + Qdrant 原生 BM25 sparse（加权 RRF）+ BGE-Reranker-v2-M3 Cross-Encoder 精排 |
 | 文档解析 | PyMuPDF（页码+段落块保留）+ 父子分块 |
 | 存储 | MySQL 8.0（元数据/对话，aiomysql）+ 阿里云 OSS（原文/chunks/父块）+ Qdrant（dense+sparse）+ Redis（缓存） |
-| 服务 | FastAPI + SSE（sse-starlette），入库流水线进程内异步 |
+| 服务 | FastAPI + SSE（sse-starlette）；入库流水线为独立 worker 进程（租约/重试/原子发布） |
 
 ## 📁 目录结构
 
 ```
 DeepRAG/
 ├── apps/api/          # FastAPI 路由(query/kb/documents/auth/monitor/conversations)
-├── apps/worker/       # 入库流水线(进程内异步)
+├── apps/worker/       # 入库 worker(租约认领/fenced发布/退避重试; python -m apps.worker.runner)
 ├── src/agents/        # CRAG 状态机 + ReAct/Planner Agent + 查询路由
 ├── src/retrieval/     # 混合检索(RRF) + 嵌入 + Cross-Encoder 精排
 ├── src/storage/       # Qdrant / MySQL(aiomysql) / OSS / Repository 层

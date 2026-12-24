@@ -166,7 +166,15 @@ curl -X POST http://localhost:8000/api/v1/query \
 POST /api/v1/query/stream
 Authorization: Bearer <token>
 Content-Type: application/json
+
+{"question": "...", "mode": "kb", "kb_ids": ["kb-uuid"], "conversation_id": "可选",
+ "regenerate": false}
 ```
+
+`regenerate=true`(FIX-07, 重新生成): 必须携带本人会话的 `conversation_id` — 后端不重复存
+user 消息, 原子替换最后一条 assistant 回答(刷新后无重复历史); 被替换的旧回答不进上下文。
+超时语义: 端到端总时限(默认120s, `QUERY_DEADLINE_SECONDS`)对"无事件等待"同样生效——
+图/模型挂起时也会以 `error` 事件收尾(不挂死连接)。
 
 返回 **Server-Sent Events** 流，包含三种事件类型：
 
@@ -178,6 +186,7 @@ Content-Type: application/json
 | `thought` | Agent推理过程 | 工具调用、多源规划 |
 | `token` | Token级输出 | LLM逐字生成 |
 | `done` | 完成事件 | 最终答案+引用 |
+| `error` | 失败/超时收尾 | 超时/图执行失败(此后无done) |
 
 **JavaScript 接收示例：**
 ```javascript
@@ -228,29 +237,48 @@ curl -X POST http://localhost:8000/api/v1/kbs \
   -d '{"name": "技术文档库"}'
 ```
 
-#### 上传文档(三步流程)
+#### 上传文档(三步流程, WP-02/FIX-04契约)
 
-**Step 1: 获取预签名URL**
+**Step 1: 获取预签名URL(落上传票据)**
 ```bash
 curl -X POST http://localhost:8000/api/v1/uploads/presign \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"filename": "document.pdf", "kb_id": "kb-uuid"}'
+  -d '{"filename": "document.pdf", "kb_id": "kb-uuid", "file_size": 123456}'
+# → {"upload_id": "...", "upload_url": "...", "oss_key": "raw/{upload_id}/....pdf",
+#    "headers": {}, "expires_in": 3600}
 ```
+说明: `file_size` 必填(PDF-only/大小上限在presign即校验); 票据绑定user/kb/key/大小/过期,
+裸 `oss_key` 不是授权凭据。
 
-**Step 2: 直传OSS(使用预签名URL)**
+**Step 2: 直传对象存储(使用预签名URL)**
 ```bash
 curl -X PUT "$PRESIGN_URL" \
+  -H "$(构造presign返回的headers, 如有)" \
   --data-binary @document.pdf
 ```
 
-**Step 3: 确认上传**
+**Step 3: 确认上传(凭票据; 只需upload_id+sha256)**
 ```bash
 curl -X POST http://localhost:8000/api/v1/documents/confirm \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"kb_id": "kb-uuid", "filename": "document.pdf"}'
+  -d '{"upload_id": "<Step1的upload_id>", "sha256": "<文件SHA-256 hex>"}'
+# → {"document_id": "...", "version_id": "...", "status": "PENDING"}
 ```
+说明: 服务端按实际对象校验大小/SHA-256/PDF魔数; 校验通过的字节复制到内部确认区
+(`confirmed/{version_id}/`, 客户端不可再写), 票据CONFIRMED与document/version/job三行
+同一事务落地(幂等: 重复confirm返回同一组ID)。`status=PENDING` 表示已入队——**由独立
+worker进程认领入库**(`python -m apps.worker.runner`; Docker全栈自带worker服务), 不随
+confirm同步完成; 失败任务可经 `POST /api/v1/documents/{document_id}/retry` 重置。
+
+#### 健康探针
+
+| 端点 | 语义 |
+|---|---|
+| `GET /health` | 兼容旧监控(依赖ping汇总) |
+| `GET /health/live` | liveness: 仅进程存活(编排重启语义用) |
+| `GET /health/ready` | readiness: MySQL/Qdrant/OSS依赖可达才200(compose的web等待此探针) |
 
 ### 4. 对话历史
 

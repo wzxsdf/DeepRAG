@@ -129,6 +129,11 @@ class FakeOss:
     async def delete_by_prefix(self, prefix):
         self.deleted_prefixes.append(prefix)
 
+    async def inspect(self, key):
+        # FIX-04: process_job解析前重验(inspect) — 单测给PDF合法罐头(size/sha校验因ctx缺列而跳过)
+        from types import SimpleNamespace
+        return SimpleNamespace(size=1, sha256="f" * 64, head=b"%PDF-1.4 unit")
+
 
 def _fake_settings(**kw):
     base = {"worker_max_chunks": 500, "job_max_attempts": 3, "job_backoff_base_seconds": 5,

@@ -149,7 +149,10 @@ async def health_ready(res=Depends(get_resources)):
     async def _check_qdrant() -> str | None:
         try:
             async with asyncio.timeout(3):
-                await asyncio.to_thread(res.qdrant.client.get_collection, res.qdrant.collection_name)
+                # FIX-08(容器实启发现): 就绪探针必须查"服务可达"(get_collections)而非"collection存在"
+                # — collection由首次入库ensure_collection懒创建, 全新部署在此前永远503,
+                # compose的web按ready等待会死锁(web永远不起)
+                await asyncio.to_thread(res.qdrant.client.get_collections)
             return None
         except Exception:
             return "qdrant"

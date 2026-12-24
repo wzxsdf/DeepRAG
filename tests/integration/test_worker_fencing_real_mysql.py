@@ -87,6 +87,11 @@ class _RecOss:
         for k in [k for k in self.map if k.startswith(prefix)]:
             self.map.pop(k, None)
 
+    async def inspect(self, key):
+        # FIX-04: process_job解析前重验(inspect) — 记录器给PDF合法罐头(ctx无file_size/sha256时仅魔数检查)
+        from types import SimpleNamespace
+        return SimpleNamespace(size=1, sha256="f" * 64, head=b"%PDF-1.4 it")
+
 
 def _worker_settings(mysql_store, base, **kw):
     """真实Settings字段子集(worker运行需要的最小闭包), mysql_cfg指向随机独立库."""
@@ -125,7 +130,8 @@ async def _seed_doc(store, *, title="fencing文档"):
     await KBRepository(store).create(kb_id, "default", "fencing测试库")
     doc_id, ver_id, job_id = f"it-doc-{uid}", f"it-ver-{uid}", f"it-job-{uid}"
     await DocumentRepository(store).create(doc_id, kb_id, title)
-    await DocumentVersionRepository(store).create(ver_id, doc_id, f"raw/{ver_id}/{ver_id}.pdf", 123, "a" * 64)
+    # file_size/sha256与_RecOss.inspect罐头一致 — FIX-04解析前重验会核对登记值(此处不关注校验语义)
+    await DocumentVersionRepository(store).create(ver_id, doc_id, f"raw/{ver_id}/{ver_id}.pdf", 1, "f" * 64)
     await IndexingJobRepository(store).create(job_id, ver_id)
     return doc_id, ver_id, job_id
 
@@ -542,7 +548,7 @@ def test_full_pass_on_upgraded_old_db(it_loop_run, it_fresh_db, it_settings, fak
     run(it_downgrade_040(store))   # 0.4.0旧结构(缺租约列/票表/metadata, 迁移记录清空)
     from src.storage.migrations import apply_pending_migrations
     done = run(apply_pending_migrations(store))   # 真实升级路径: 补齐三迁移(升级必须先于worker启动)
-    assert done == ["001", "002", "003"]
+    assert done == ["001", "002", "003", "004"]
     _full_pass(store, run, it_settings, monkeypatch)
 
 

@@ -146,11 +146,12 @@ def _resources(mysql_ok=True, qdrant_ok=True, oss_ok=True):
         def __init__(self, ok):
             self.ok = ok
             self.collection_name = "custom_collection"
-            self.client = self  # main.py经qdrant.client.get_collection探测
+            self.client = self  # FIX-08后main.py经qdrant.client.get_collections探测可达性(collection懒创建)
 
-        def get_collection(self, name):
+        def get_collections(self):
             if not self.ok:
                 raise RuntimeError("qdrant down")
+            return []
 
     class _Oss:
         def __init__(self, ok):

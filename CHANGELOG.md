@@ -4,9 +4,76 @@
 
 ## [Unreleased]
 
+### 2026-12-24 第二轮验收修复（FIX-01~FIX-08，验收 FAIL 清偿）
+
+> 背景：2026-12-23 验收在真实 MySQL 8.0.46 / 真实 aiomysql / 真实 Docker/Linux 构建上复测,
+> 证明离线 FakeMySQL 单测掩盖了真实 SQL 错误（迁移 GET_LOCK 缺参数 TypeError、worker claim 缺
+> 参数永远认领不到任务、双 owner 发布把 SUCCESS 版本 chunks 删光、锁文件带 Windows 本机路径
+> 致 Linux docker build 失败、集成 smoke 用非法 PDF 必然 FileDataError）。本轮逐项清偿,
+> **全部 P0 修复用真实 MySQL 8.0.46 容器实测验证**, 不以"CI 将执行"作为证据。
+
+- **FIX-01 锁文件与 Docker 构建**：`requirements-lock.txt` 去掉 `deeprag @ file:///E:/DeepRAG`
+  与裸 `pywin32==312`（补 `sys_platform=="win32"` marker），Dockerfile 基础镜像钉 digest
+  （`python:3.12-slim@sha256:5b5fe80…` = 3.12.16）。实测：干净 Linux python:3.12 容器
+  `pip install -r requirements-lock.txt` 成功；`docker build deeprag-api:review` /
+  `deeprag-web:review` 本机均成功；CI 单测 job 改为锁文件同源安装
+- **FIX-02 迁移真实可用**：`GET_LOCK/RELEASE_LOCK` 真实绑定参数；`apply_pending_migrations`
+  重写为单条专用连接持锁→重读→同连接 DDL→finally 释放（超时抛 `MigrationLockError` fail-fast,
+  不再"拿不到锁跳过后带旧 schema 服务"）；002 兜底自建 `indexing_jobs`（裸库 1146）、
+  迁移前崩溃遗留的 RUNNING+NULL 租约任务回收为 PENDING；`migration_lock_timeout_seconds`
+  入 Settings。新增 `tests/integration/test_migrations_real_mysql.py`（6 用例, 真实 MySQL）
+- **FIX-03 worker fencing**：claim 重写为事务内 `SELECT…FOR UPDATE SKIP LOCKED` 按主键取回；
+  发布/终态/取消全部先 `SELECT…FOR UPDATE` 显式证明所有权（不用 rowcount 推断——无变化
+  UPDATE 也是 0，曾把 `[0,0,1]` 误判成"文档已删"而删光 SUCCESS 数据）；heartbeat 归属判定
+  走事务（同秒续租不再误判）；心跳丢失置共享事件、写 chunk 循环批次间 fencing 检查；
+  `_db()` 先 connect 成功再赋值。新增 `tests/integration/test_worker_fencing_real_mysql.py`
+  （13 用例, 真实 MySQL: 30 并发单赢家/双 owner 两方向/接管中止/删除仅 owner 清理等）
+- **FIX-04 上传确认原子化+内容不可变**：票据 CONFIRMED 与 document/version/job 三行同事务
+  （`confirm_atomic`, 内部 `FOR UPDATE` 判归属/过期——过期判定与 DB 同钟, 修掉 Python 本地
+  时钟对比 DB 时间的时区误杀）；校验通过的字节先 `copy_object` 到 `confirmed/{vid}/` 确认区
+  （OSS 服务端 copy / local 分块磁盘 copy），worker 解析前重验 size/SHA-256/PDF 魔数；
+  幂等回放记录缺失如实 404。新增 `tests/integration/test_upload_confirm_real_mysql.py`
+  （9 用例: 三个 INSERT 点注入真实 1452/1062 回滚无孤儿/并发确认单赢家/确认后覆盖 raw
+  不影响入库字节/篡改确认区明确失败等）
+- **FIX-05 缓存跨进程失效**：新增 `cache_epochs` 表（迁移 004）, 世代以 DB 单行原子自增为
+  权威——失效与 Redis 可用性解耦（Redis 宕机失效照样生效, 读路径 fail-open 只 miss 不读旧
+  结果）; `set(generation=计算前世代)` CAS 跳过跨世代写入; compose API healthcheck
+  `/health/live`→`/health/ready`（web 等"能服务"而非"进程活着"）; monitor 计数逐项捕获,
+  失败带 `degraded`/`count_errors`。单测 + 真实 Redis 7 集成测试各一组
+- **FIX-06 流式 deadline 与限流内存**：流式对 `__anext__` 本身 `wait_for` 限时（旧实现只在
+  事件到达后比较时钟, 图挂起时连接无限占; 永不产出的流现在 deadline 内以 error 收尾并
+  aclose 上游）; 登录/注册限流器每次调用全量 GC（窗口滚空键即清, 超 max_keys 丢最旧键）
+- **FIX-07 会话语义**：`QueryRequest.regenerate`（后端可认知——不重复存 user、
+  `replace_last_assistant` 原子替换末条回答、旧答案不进上下文、归属校验 404）; mode 写入
+  user/assistant metadata（历史恢复原模式, agent/quick 重试不再回退 kb）; 前端
+  `loadConversation` await 前后双重 epoch 校验; 停止语义文案诚实化（服务端 done 前已
+  persist, 不再无证据声称"未保存"）
+- **FIX-08 测试/文档**：集成 smoke 重写为真实 API 全链（注册/登录真实路由 → presign →
+  本地上传路由流式落盘 → confirm → worker 真实 fitz 解析 PyMuPDF 生成的合法 PDF → 真实
+  Qdrant 检索命中 → 删除/迟到不复活）; API_REFERENCE 更新 presign/confirm 契约
+  （upload_id 必填/只需 upload_id+sha256）、regenerate 参数与健康探针; README/README_EN
+  清偿"进程内异步"表述、Node 20+、v1.0.0 安装 tag; 顺手修复: 全新部署数据目录不存在时
+  本地上传路由 mkstemp 首传必 500
+
+### 验证口径（2026-12-24 实测, 诚实声明）
+
+- **真实环境**：Windows 11 + Docker Desktop（server 29.9.3）；隔离容器 mysql:8.0.46（:13306）、
+  qdrant:v1.15.5（:16333）、redis:7（:16379）；Python 3.11.5 / Node 22 / ruff
+- **集成测试（全部直连真实服务, DEEPRAG_IT=1）**：迁移 6/6、worker fencing 13/13、上传确认
+  9/9、缓存（真实 Redis）3/3、真实 API 全链 smoke 1/1 —— 全部通过
+- **离线回归**：`python -m pytest tests -q`（unit 部分 350 passed）；`ruff check src apps tests`
+  全过；`cd web && npm run lint / npm run test（10 passed）/ npm run build` 全过
+  （chunk >500kB 警告为既有）; `docker compose -f docker-compose.full.yml config --quiet` 过
+- **Docker**：`docker build -t deeprag-api:review .` 成功（锁文件 Linux 安装在干净容器先行
+  验证）；`docker build -t deeprag-web:review ./web` 成功
+- **仍未验证/待决策**：GitHub Actions 远程 CI 未跑（未获 push 授权, 各 job 等价命令已本机
+  实测）；真实 LLM/embedding 端点的 golden 对照 RG-1 未跑（需用户批准凭据与费用）；
+  LongBench 基准未跑；阿里云 OSS 真实桶（`copy_object` 服务端语义以协议同构内存实现验证,
+  真云桶行为待部署验证）；全栈 compose 端到端 E2E（web+api+worker 一体）未在本机实跑
+
 ### Changed
 
-- **前端会话生命周期与历史引用恢复（WP-05）**：基线流式中点「新对话」不 abort 旧请求，旧流的 done 会把欢迎页重新绑回旧 session、`isStreaming` 残留；登出/401 只清 auth，聊天状态与本地会话指针保留（换号登录会看到前一个人的会话）。现请求带世代守卫（epoch）——新对话/切换会话/登出/401 时 abort 活动流并使迟到事件失效，`done/error/finally` 只作用于当前请求；登出经 `resetForLogout` 集中清理（auth、聊天 store、`chat-current-session`）。停止生成视为瞬态：部分回答在 UI 明示「未保存到会话历史」，与服务端只持久化 done 完整回答的语义一致。新增「重新生成」：对最后一条回答重发原问题/原模式（用户显式点击，不重复插入用户消息）。**历史引用恢复**：`conversation_messages` 新增 `metadata` 列（迁移 003，`GET /conversations/{id}/messages` 带回），assistant 回答持久化 done 同源的 source/grounded/retry_count/citations，刷新/切会话后引用卡片与来源徽章可恢复（归属过滤不变，不跨用户泄露）。修复永不显示的等待态（`isLoading && !isStreaming` 同时翻转，改为按「最后一条消息是否为等待中的空气泡」判定）；SSE 解析抽出 `createSseParser`（事件名/数据跨网络分片语义不变），服务端 error 事件不再被静默忽略（前端按错误收尾）。**引入 Vitest**（`npm run test`，8 项：SSE 分帧/跨分片/防串扰、流中新建对话/切会话/登出的迟到事件失效与清理）
+- **前端会话生命周期与历史引用恢复（WP-05）**：基线流式中点「新对话」不 abort 旧请求，旧流的 done 会把欢迎页重新绑回旧 session、`isStreaming` 残留；登出/401 只清 auth，聊天状态与本地会话指针保留（换号登录会看到前一个人的会话）。现请求带世代守卫（epoch）——新对话/切换会话/登出/401 时 abort 活动流并使迟到事件失效，`done/error/finally` 只作用于当前请求；登出经 `resetForLogout` 集中清理（auth、聊天 store、`chat-current-session`）。停止生成视为瞬态：部分回答在 UI 明示「未保存到会话历史」（**2026-12-24 FIX-07 已修正此口径**: 服务端在 done 前即 persist, 「未保存」是无证据声称 — 现文案如实说明可能已保存; regenerate 也改为后端可认知语义）。新增「重新生成」：对最后一条回答重发原问题/原模式（用户显式点击，不重复插入用户消息）。**历史引用恢复**：`conversation_messages` 新增 `metadata` 列（迁移 003，`GET /conversations/{id}/messages` 带回），assistant 回答持久化 done 同源的 source/grounded/retry_count/citations，刷新/切会话后引用卡片与来源徽章可恢复（归属过滤不变，不跨用户泄露）。修复永不显示的等待态（`isLoading && !isStreaming` 同时翻转，改为按「最后一条消息是否为等待中的空气泡」判定）；SSE 解析抽出 `createSseParser`（事件名/数据跨网络分片语义不变），服务端 error 事件不再被静默忽略（前端按错误收尾）。**引入 Vitest**（`npm run test`，当时 8 项：SSE 分帧/跨分片/防串扰、流中新建对话/切会话/登出的迟到事件失效与清理；**2026-12-24 FIX-07 后为 10 项**, 新增迟到历史响应丢弃与 mode 恢复）
 - **查询/上传输入与成本边界（WP-06）**：`QueryRequest` 增加服务端约束——问题长度（`QUERY_MAX_QUESTION_CHARS` 默认 4000）、`kb_ids` 数量（默认 10）/单项长度、`conversation_id` 长度、`mode` 白名单（quick/kb/agent），无效请求 422 且在调 LLM/embedding 之前拒绝；`/query` 与 `/query/stream` 增加每用户频率（`QUERY_RATE_PER_MINUTE` 默认 20，429 带 `Retry-After`）与每日预算（`QUERY_DAILY_BUDGET` 默认 500），1.0 单实例为进程内实现（键有 GC/日切换清零，多实例限制需换 Redis 计数后端，已在配置注释说明）；查询新增端到端总时限（`QUERY_DEADLINE_SECONDS` 默认 120，非流式 504 明确错误，流式以 error 事件收尾不挂死；保留既有的单次模型超时与 ReAct 模型调用上限）。本地直传 PUT 改为按块流式落盘临时文件、按实际接收字节超限中止（基线先整包 `request.body()` 进内存再判上限；Content-Length 缺失/伪造不绕过校验），失败/超限的临时文件必清理，落位经 `LocalObjectStore.put_file` 原子换名
 - **入库改为独立持久化 worker（WP-03，部署形态变化）**：基线整个入库流水线活在 API 进程的 BackgroundTasks 里，进程被杀或状态更新失败后版本/任务永久停在 PENDING/PARSING/INDEXING。现 `indexing_jobs` 成为任务真相源，API confirm 只落 PENDING 任务，由独立 worker（`deeprag worker` / `python -m apps.worker.runner`；docker-compose.full 新增 `worker` 服务，宿主机 start.sh / start_services.bat 同步启动）轮询认领执行：原子 claim（等价单条 UPDATE，PENDING 到期或 RUNNING 租约过期的任务可被认领）+ 租约/heartbeat fencing（进程崩溃后过期租约自动可接管）+ 指数退避重试（`JOB_MAX_ATTEMPTS` 默认 3，超限置 version/job 终态 FAILED）+ 执行幂等（child/parent ID 按 `(version_id, 序号)` 确定性生成，写前清理本 version 旧数据，重放不产生重复 chunks）+ 原子发布（version INDEXED + active 指针 + job SUCCESS 单事务，仅 INDEXED 版本可切换指针，失败不触碰旧活跃版本）。新增 `POST /documents/{id}/retry` 手动重试入口（owner/公共库 403 口径与写入口一致）及前端失败文档「重试入库」按钮；新增配置 `WORKER_LEASE_SECONDS`/`WORKER_HEARTBEAT_SECONDS`/`WORKER_POLL_INTERVAL_SECONDS`/`JOB_MAX_ATTEMPTS`/`JOB_BACKOFF_BASE_SECONDS`/`WORKER_MAX_CHUNKS`（默认 5000，防坏文档无限切块）。**注意**：自托管升级后必须启动 worker 进程，否则上传停在 PENDING；迁移 002 为 `indexing_jobs` 补租约列（`deeprag init-db` 或 API 启动时自动应用）。Qdrant 同步客户端调用（upsert/delete）已包 `to_thread`，不再阻塞事件循环
 - **上传/确认接口改造为票据制（WP-02，**API 兼容性变化**）**：`POST /uploads/presign` 现要求 `kb_id`（presign 即校验目标库可写 + PDF-only + 大小上限并落 `upload_tickets` 表），返回 `upload_id`；`POST /documents/confirm` 改收 `{upload_id, sha256}`——裸 `oss_key`/`file_size`/`kb_id` 不再被接受，服务端流式校验对象存在/实际大小/SHA-256/PDF 魔数后原子认领票据，重复提交返回同一 `document_id/version_id`（幂等）。**动机**：基线 confirm 直接信任客户端申报，对象 key 泄露时他人可把该对象确认成自己的文档；大小/哈希/类型只是客户端声明。前端已同步；旧确认契约的调用方需迁移。新增配置 `UPLOAD_MAX_MB`（默认 100）、`UPLOAD_TICKET_TTL_MINUTES`（默认 60）、`UPLOAD_CLEANUP_INTERVAL_SECONDS`（默认 600，过期票据与半传孤儿对象周期清理，0 关闭）
@@ -37,7 +104,7 @@
 
 ### 验证口径（诚实声明）
 
-- 单测 **333 passed + 1 skipped**（skipped 为 DEEPRAG_IT 门控的集成 smoke，本机 Docker daemon 未运行）；ruff 项目全规则全过；前端 `tsc -b`/`vite build`/`oxlint`（1 warning=既有 button.tsx fast-refresh）/`vitest` 8 项全过
+- 单测 **333 passed + 1 skipped**（skipped 为 DEEPRAG_IT 门控的集成 smoke，本机 Docker daemon 未运行）；ruff 项目全规则全过；前端 `tsc -b`/`vite build`/`oxlint`（1 warning=既有 button.tsx fast-refresh）/`vitest` 8 项全过（**此为 2026-12-23 轮口径; 该轮验收 FAIL — 真实环境复测结论与清偿见上方 2026-12-24 小节**）
 - **版本统一到 1.0.0**（pyproject 与 API `_api_version()` 单源，安装元数据缺失时回退）；README Node 版本/MCP 安装 tag/多租户表述/「默认中文」表述已更正
 - **本机未实跑项**：docker build（daemon 未运行，由 CI docker-build 验证）；集成 smoke（真实 MySQL/Qdrant，已写入 `tests/integration`，由 CI integration-smoke job 执行）；全栈 E2E 同前
 - **未跑 golden 对照**：kb 片段截断、token 估算校准（多轮治理窗口变小）、plan 并行三项仍待 `deeprag eval run` 对照（需用户批准凭据与预算，见 README 待决策项）；本轮新增的查询限流/上传校验/worker 调度不改变检索与生成口径，不在此列

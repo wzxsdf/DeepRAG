@@ -70,7 +70,7 @@ flowchart TB
 
 ## Quick Start
 
-Prerequisites: Python 3.11+, Node.js 18+, Docker.
+Prerequisites: Python 3.11+, Node.js 20+ (Vite 8 requires >=20.19 or 22.12+), Docker.
 
 ### One-command full stack (recommended, no Alibaba account needed)
 
@@ -90,7 +90,9 @@ pip install -e .              # backend
 cd web && npm install && cd .. # frontend
 cp .env.example .env          # JWT_SECRET is REQUIRED (startup fails without it)
 deeprag init-db               # schema, idempotent (same as: python scripts/init_mysql.py)
-bash start.sh                 # one command: API :8000 + web :5173 (or run separately)
+bash start.sh                 # one command: ingestion worker + API :8000 + web :5173
+#   (upload only enqueues a PENDING job; the dedicated worker process is REQUIRED —
+#    run `python -m apps.worker.runner` separately if not using start.sh)
 ```
 
 API docs at http://localhost:8000/docs .
@@ -112,7 +114,7 @@ Three steps: **① generate an access token** (the "MCP 接入" panel at the bot
 **Host dev mode** — dependencies via `docker compose up -d`, API on your machine:
 
 ```bash
-uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v0.4.0"   # no clone needed
+uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.0"   # no clone needed
 # or inside the repo: pip install -e ".[mcp]"
 ```
 

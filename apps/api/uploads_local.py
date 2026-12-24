@@ -45,6 +45,10 @@ async def put_local_object(key: str, request: Request, store=Depends(get_oss)):
 
     from src.storage.local_store import LocalObjectStore
     tmp_dir = getattr(store, "base_dir", None)
+    if tmp_dir:
+        # FIX-08A(集成smoke发现): 全新部署数据目录不存在 → mkstemp FileNotFoundError → 首传必500
+        # (LocalObjectStore.put_file落位才建目录, 但临时文件先于它创建)
+        os.makedirs(str(tmp_dir), exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(prefix="deeprag_upload_", suffix=".part",
                                     dir=str(tmp_dir) if tmp_dir else None)
     received = 0

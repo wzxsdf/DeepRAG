@@ -4,6 +4,7 @@
 
 import os
 import uuid
+from dataclasses import asdict
 
 import pytest
 
@@ -58,7 +59,7 @@ def it_collection(it_settings, it_loop, it_mysql):
     yield name
     from src.core.config import QdrantCfg
     from src.storage.qdrant_store import QdrantWriter
-    qcfg = QdrantCfg(**{**it_settings.qdrant_cfg.model_dump(), "collection_name": name})
+    qcfg = QdrantCfg(**{**asdict(it_settings.qdrant_cfg), "collection_name": name})
     q = QdrantWriter(cfg=qcfg)
     it_loop.run_until_complete(asyncio.to_thread(q.client.delete_collection, name))
 
@@ -118,6 +119,7 @@ async def downgrade_to_040(store):
         "DROP COLUMN attempts, DROP COLUMN worker_id, "
         "DROP COLUMN lease_expires_at, DROP COLUMN next_run_at")
     await store.execute("ALTER TABLE conversation_messages DROP COLUMN metadata")
+    await store.execute("DROP TABLE IF EXISTS cache_epochs")  # FIX-05的004产物也一并剥离(忠实0.4.0结构)
     await store.execute("DELETE FROM schema_migrations")
 
 
