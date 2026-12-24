@@ -180,6 +180,8 @@ class LongTermMemoryStore:
         D4: 过滤 valid_until 已过期的记忆。
         D2/D3: 命中后异步递增 access_count + 更新 last_accessed。
         """
+        if top_k <= 0:
+            return []
         try:
             vec = await self._embed(query)
             must = [FieldCondition(key="user_id", match=MatchValue(value=user_id))]
@@ -192,20 +194,21 @@ class LongTermMemoryStore:
                 self.collection_name, query=vec, using="dense",
                 query_filter=Filter(must=must), limit=limit, with_payload=True,
             )
-            now = datetime.now()
+            now_naive = datetime.now()
             items: list[dict] = []
             for p in res.points:
                 payload = p.payload or {}
                 # D4 过期过滤: valid_until 早于 now 的跳过
                 vu = self._parse_time(payload.get("valid_until"))
-                if vu and vu < now:
+                if vu and vu < (datetime.now(vu.tzinfo) if vu.tzinfo else now_naive):
                     continue
                 created_at = self._parse_time(payload.get("created_at"))
                 mtype = payload.get("memory_type", "episodic")
                 # E4 分类型衰减: semantic=规律不衰减; episodic=事件衰减; procedural=半衰减
                 final = p.score
                 if self.time_decay and created_at:
-                    days = max((now - created_at).total_seconds() / 86400, 0)
+                    ref_now = datetime.now(created_at.tzinfo) if created_at.tzinfo else now_naive
+                    days = max((ref_now - created_at).total_seconds() / 86400, 0)
                     factor = TYPE_DECAY_FACTOR.get(mtype, 1.0)
                     final = p.score * math.exp(-self.decay_lambda * factor * days)
                 items.append({
@@ -410,6 +413,9 @@ class LongTermMemoryStore:
             def _evict_key(it):
                 # 升序: access_count 低 → last_accessed/created 老 → 先淘汰
                 last = it.get("last_accessed") or it.get("created_at") or datetime.min
+                if last.tzinfo is not None:
+                    # aware→本地墙钟再比较(直接剥tzinfo会把UTC写入当本地墙钟, 与naive本地排序偏差数小时)
+                    last = last.astimezone().replace(tzinfo=None)
                 return (it.get("access_count", 0), last)
             items.sort(key=_evict_key)
             excess = len(items) - self.max_per_user
