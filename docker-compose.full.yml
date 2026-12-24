@@ -66,14 +66,16 @@ services:
       - objects:/data/objects
     ports:
       - "8000:8000"
-    # WP-07: liveness探针(仅进程, 不碰依赖) — web按service_healthy等待API就绪后再启动
+    # WP-07 + FIX-05: 就绪探针(/health/ready 含MySQL/Qdrant/OSS依赖) — web按service_healthy等的是
+    # "能服务"而非"进程活着"(旧live探针下依赖故障web仍被启动). liveness另供编排区分重启语义:
+    # 依赖故障时ready=503(不重启容器), 进程僵死时live失败(重启容器).
     healthcheck:
       test: ["CMD", "python", "-c",
-             "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3); sys.exit(0 if r.status==200 else 1)"]
+             "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5); sys.exit(0 if r.status==200 else 1)"]
       interval: 10s
-      timeout: 5s
+      timeout: 8s
       retries: 12
-      start_period: 15s
+      start_period: 30s  # 首启含迁移/建池/SEED_DEMO, 给足就绪时间(避免健康检查误杀重启循环)
     depends_on:
       mysql:
         condition: service_healthy
@@ -119,7 +121,7 @@ services:
       - "5173:80"
     depends_on:
       api:
-        condition: service_healthy  # WP-07: API存活后再起web(nginx反代后端, 依赖顺序就绪)
+        condition: service_healthy  # FIX-05: api的healthcheck已是/health/ready — web在"后端真能服务"后才启动
 
 volumes:
   mysql_data:

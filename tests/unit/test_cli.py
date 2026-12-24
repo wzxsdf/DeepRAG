@@ -26,6 +26,24 @@ class FakeMySQL:
         self.fail = tuple(fail)
         self.migrations_applied: list[str] = []
 
+    # FIX-02: 迁移在专用连接上执行; 假对象自任连接(编排单测, SQL正确性由tests/integration真实MySQL用例证明)
+    def dedicated_conn(self):
+        import contextlib
+
+        @contextlib.asynccontextmanager
+        async def _session():
+            yield self
+        return _session()
+
+    async def begin(self):
+        pass
+
+    async def commit(self):
+        pass
+
+    async def rollback(self):
+        pass
+
     async def execute(self, sql, *args):
         self.executed.append(sql)
         if any(f in sql for f in self.fail):
@@ -109,7 +127,7 @@ def test_real_schema_splits_into_intact_statements():
     stmts = cli_db.schema_statements()
     tables = [s for s in stmts if s.upper().startswith("CREATE TABLE")]
     indexes = [s for s in stmts if s.upper().startswith("CREATE INDEX")]
-    assert (len(tables), len(indexes)) == (11, 9)  # WP-02: +upload_tickets
+    assert (len(tables), len(indexes)) == (12, 9)  # WP-02:+upload_tickets, FIX-05:+cache_epochs
     assert all("--" not in s for s in stmts)
     # 回归: 注释"运行时主用表; 20261204自包含化"曾把这张表的CREATE从中间切开
     conv = next(s for s in tables if "conversation_messages (" in s)
@@ -119,20 +137,20 @@ def test_real_schema_splits_into_intact_statements():
 def test_init_db_on_fresh_database_creates_everything():
     mysql = FakeMySQL()
     result = _run(cli_db.init_db(mysql))
-    assert len(result["created"]) == 20 and not result["existing"] and not result["altered"]
+    assert len(result["created"]) == 21 and not result["existing"] and not result["altered"]
     assert not result["failed"]
     assert result["runtime"] == ["UserRepository", "ConversationRepository", "KBRepository",
                                  "DocumentRepository"]
     assert "conversation_messages" in mysql.tables and "idx_conv_user" in mysql.indexes
-    assert result["migrated"] == ["001", "002", "003"], "迁移001~003必须全部记录为已应用"
+    assert result["migrated"] == ["001", "002", "003", "004"], "迁移001~004必须全部记录为已应用"
 
 
 def test_init_db_is_idempotent():
     mysql = FakeMySQL()
     first = _run(cli_db.init_db(mysql))
     second = _run(cli_db.init_db(mysql))
-    assert len(first["created"]) == 20
-    assert second["created"] == [] and len(second["existing"]) == 20
+    assert len(first["created"]) == 21
+    assert second["created"] == [] and len(second["existing"]) == 21
     assert second["altered"] == [] and second["failed"] == []
     assert second["migrated"] == [], "已应用的迁移不得重复执行"
 

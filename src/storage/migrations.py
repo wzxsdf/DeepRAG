@@ -108,10 +108,22 @@ async def _m003_message_metadata(mysql) -> None:
         await mysql.execute("ALTER TABLE conversation_messages ADD COLUMN metadata TEXT NULL")
 
 
+async def _m004_cache_epochs(mysql) -> None:
+    """FIX-05: 查询缓存世代表 — 跨进程权威世代. 旧实现世代存Redis且失效失败只置本进程停用标志,
+    worker失效失败时API进程继续命中旧答案到TTL; 现以DB单行自增为权威, 任何进程读世代都拿新值."""
+    await mysql.execute(
+        "CREATE TABLE IF NOT EXISTS cache_epochs ("
+        " tenant_id VARCHAR(50) PRIMARY KEY,"
+        " epoch BIGINT NOT NULL DEFAULT 0,"
+        " updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+
+
 MIGRATIONS: list[Migration] = [
     Migration("001", "upload_tickets: 上传票据表(归属/幂等/过期)", _m001_upload_tickets),
     Migration("002", "indexing_jobs租约列(attempts/worker/lease/退避)", _m002_job_lease_columns),
     Migration("003", "conversation_messages.metadata(历史引用恢复)", _m003_message_metadata),
+    Migration("004", "cache_epochs: 查询缓存跨进程世代(失效权威)", _m004_cache_epochs),
 ]
 
 

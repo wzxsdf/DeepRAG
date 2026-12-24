@@ -153,3 +153,11 @@ CREATE INDEX idx_chunk_version ON chunks (version_id);
 CREATE INDEX idx_cm_conv_user ON conversation_messages (conversation_id, user_id);
 CREATE INDEX idx_cm_user ON conversation_messages (user_id);
 CREATE INDEX idx_conv_user ON conversations (user_id);
+
+-- 查询缓存跨进程世代(FIX-05, 004迁移自建): 世代以DB单行自增为权威 — bump=原子UPDATE,
+-- 任何进程读世代都拿新值, 旧世代缓存key自然不可达; Redis只是加速层(挂掉→miss, 不读旧结果).
+CREATE TABLE IF NOT EXISTS cache_epochs (
+    tenant_id VARCHAR(50) PRIMARY KEY,
+    epoch BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

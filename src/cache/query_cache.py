@@ -37,16 +37,20 @@ class QueryCache:
         ttl: int = 3600,  # 1小时过期
         max_size: int = 1000,  # 最大缓存数量
         enable_semantic: bool = False,  # ponytail: 评审修复(20261126)默认关闭 — 词袋重叠方案词序/否定词盲,
-        semantic_threshold: float = 0.85  # 实测"Redis支持持久化吗"与"不支持"相似度0.95误命中; 置true回旧行为
+        semantic_threshold: float = 0.85,  # 实测"Redis支持持久化吗"与"不支持"相似度0.95误命中; 置true回旧行为
+        epoch_store: Any = None,  # FIX-05: CacheEpochRepository(DB权威世代); None→回落Redis世代(旧语义)
     ):
         self.redis_url = redis_url
         self.ttl = ttl
         self.max_size = max_size
         self.enable_semantic = enable_semantic
         self.semantic_threshold = semantic_threshold
+        self.epoch_store = epoch_store
         self._redis_client = None
         self._stats = CacheStats()
-        self._disabled_until = 0.0  # WP-07: 失效失败→停用缓存至该时刻(读miss写跳过), 防旧答案继续命中
+        # WP-07遗留(仅epoch_store=None的回落路径生效): 失效失败→停用缓存至该时刻(读miss写跳过).
+        # FIX-05: 生产路径绑定DB世代后失效不可能部分失败, 此兜底只防"无DB上下文"的裸实例.
+        self._disabled_until = 0.0
 
     async def _get_redis(self) -> redis.Redis:
         """获取Redis客户端(WP-07: 短连接/读写超时 — Redis挂起不得拖住查询路径)."""
@@ -92,20 +96,43 @@ class QueryCache:
         return str(filters.get("tenant_id") or "default")
 
     async def _get_generation(self, tenant_id: str) -> str:
+        """当前世代(FIX-05): 绑定DB世代时以cache_epochs表为准(跨进程权威);
+        否则回落Redis世代键(无DB上下文的裸实例, 旧语义)."""
+        if self.epoch_store is not None:
+            return await self.epoch_store.get_epoch(tenant_id)
         redis_client = await self._get_redis()
         value = await redis_client.get(f"query_cache_epoch:{tenant_id}")
         return str(value or "0")
 
+    async def current_generation(self, filters: Dict[str, Any] = None) -> str:
+        """FIX-05: 读取当前世代(查询开始前调用, 结果带入set做CAS, 防旧答案污染新世代)."""
+        return await self._get_generation(self._tenant_id(filters or {}))
+
     async def bump_generation(self, tenant_id: str = "default") -> int:
         """提升租户查询缓存世代，旧世代结果自然失效.
-        WP-07: 失效失败不得继续服务旧结果 — 停用缓存一个TTL窗口(读直接miss, 写跳过),
-        而不是只log后返回0继续命中已删/已改内容的旧答案."""
+        FIX-05: 绑定DB世代时bump=单行原子UPDATE — 跨进程失效点, 与Redis可用性解耦:
+        Redis宕机时失效依然生效(读路径Redis异常→miss, 旧答案不可能被继续命中).
+        未绑定DB(裸实例回落)时沿用WP-07停用窗口语义."""
         import time as _time
+        if self.epoch_store is not None:
+            try:
+                generation = await self.epoch_store.bump(tenant_id)
+                self._disabled_until = 0.0
+                log.info("query_cache_generation_bumped", tenant_id=tenant_id, generation=generation,
+                         source="db")
+                return int(generation)
+            except Exception as e:
+                # DB世代写失败属于存储故障(查询路径本身也不可用), 停用兜底防旧答案
+                log.warning("query_cache_generation_bump_failed", tenant_id=tenant_id,
+                            error=type(e).__name__, msg=str(e))
+                self._disabled_until = _time.time() + self.ttl
+                return 0
         try:
             redis_client = await self._get_redis()
             generation = await redis_client.incr(f"query_cache_epoch:{tenant_id}")
             self._disabled_until = 0.0  # 恢复: 失效成功解除停用
-            log.info("query_cache_generation_bumped", tenant_id=tenant_id, generation=generation)
+            log.info("query_cache_generation_bumped", tenant_id=tenant_id, generation=generation,
+                     source="redis")
             return int(generation)
         except Exception as e:
             log.warning("query_cache_generation_bump_failed", tenant_id=tenant_id,
@@ -114,6 +141,7 @@ class QueryCache:
             return 0
 
     def _is_disabled(self) -> bool:
+        """停用窗口(仅epoch_store=None回落路径会进入): 失效失败后的TTL内一律miss/不写."""
         import time as _time
         return _time.time() < self._disabled_until
 
@@ -185,7 +213,8 @@ class QueryCache:
         result: Dict[str, Any],
         filters: Dict[str, Any] = None,
         mode: str = "query",
-        ttl: Optional[int] = None
+        ttl: Optional[int] = None,
+        generation: Optional[str] = None,
     ) -> bool:
         """设置缓存结果
 
@@ -195,6 +224,9 @@ class QueryCache:
             filters: 过滤条件
             mode: 查询模式
             ttl: 过期时间（可选）
+            generation: 开始计算时的世代(FIX-05 CAS) — 调用方在计算前用current_generation()取值带入;
+                写入前重读当前世代, 不一致(计算期间发生过上传/删除失效)则跳过写入,
+                旧答案绝不得落进新世代被后续查询命中. None=写前取当前世代(旧行为).
 
         Returns:
             bool: 是否设置成功
@@ -203,7 +235,15 @@ class QueryCache:
         if self._is_disabled():
             return False  # WP-07: 停用窗口内不写(避免新写入落在不可失效的旧世代上)
         try:
-            generation = await self._get_generation(self._tenant_id(filters))
+            tenant_id = self._tenant_id(filters)
+            if generation is None:
+                generation = await self._get_generation(tenant_id)
+            else:
+                current = await self._get_generation(tenant_id)
+                if current != generation:
+                    log.info("cache_set_skipped_stale_generation", tenant_id=tenant_id,
+                             start_generation=generation, current_generation=current)
+                    return False  # FIX-05: 计算期间世代已推进 → 本结果是旧世代答案, 不得写入
             cache_key = self._generate_cache_key(question, filters, mode, generation)
             redis_client = await self._get_redis()
 
@@ -467,15 +507,21 @@ class HybridCache:
         """获取查询结果缓存"""
         return await self.query_cache.get(question, filters or {}, mode)
 
+    async def current_generation(self, filters: Dict[str, Any] = None) -> str:
+        """FIX-05: 读取当前世代(查询开始前调用, 结果带入set做CAS, 防旧答案污染新世代)."""
+        return await self.query_cache._get_generation(self.query_cache._tenant_id(filters or {}))
+
     async def set_query_result(
         self,
         question: str,
         result: Dict[str, Any],
         filters: Dict[str, Any] = None,
-        mode: str = "query"
+        mode: str = "query",
+        generation: Optional[str] = None,
     ) -> bool:
-        """设置查询结果缓存"""
-        return await self.query_cache.set(question, result, filters or {}, mode)
+        """设置查询结果缓存(generation=计算开始时的世代, CAS防跨世代污染)."""
+        return await self.query_cache.set(question, result, filters or {}, mode,
+                                          generation=generation)
 
     async def invalidate_query(
         self,
@@ -505,16 +551,18 @@ _hybrid_cache = None
 
 def get_hybrid_cache(
     redis_url: str = None,
+    mysql: Any = None,
     **kwargs
 ) -> HybridCache:
     """获取混合缓存管理器单例
 
     Args:
         redis_url: Redis连接URL
-        **kwargs: 其他参数
+        mysql: MySQLStore(FIX-05) — 首次传入即绑定DB权威世代(CacheEpochRepository);
+               之后调用不重复绑定(同进程共享一个池). 不传→回落Redis世代(旧语义/裸实例).
 
     Returns:
-        HybridCache: 混合缓存管理器实例
+        HybridCache: 实例
     """
     global _hybrid_cache
 
@@ -527,6 +575,9 @@ def get_hybrid_cache(
             enable_semantic=settings.cache_semantic_enabled,  # ponytail: env CACHE_SEMANTIC_ENABLED, 默认false
             **kwargs
         )
+    if mysql is not None and _hybrid_cache.query_cache.epoch_store is None:
+        from src.storage.repositories import CacheEpochRepository
+        _hybrid_cache.query_cache.epoch_store = CacheEpochRepository(mysql)
 
     return _hybrid_cache
 

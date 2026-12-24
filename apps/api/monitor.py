@@ -15,6 +15,7 @@ from src.core.lifespan import (
     get_oss,
     get_qdrant,
 )
+from src.core.logging import log
 from src.security.auth import get_current_user
 from src.storage.mysql import MySQLStore
 from src.storage.oss import OssStore
@@ -37,15 +38,27 @@ async def metrics(user: dict = Depends(get_current_user),
                   long_term_store=Depends(get_long_term_store),
                   fact_store=Depends(get_fact_store),
                   memory_queue=Depends(get_memory_queue)):
-    jobs, doc_count, chunk_count, conv_count, msg_count = {}, 0, 0, 0, 0
-    try:
-        jobs = await IndexingJobRepository(mysql).count_by_status()
-        doc_count = await DocumentRepository(mysql).count()
-        chunk_count = await ChunkRepository(mysql).count()
-        conv_count = await ConversationRepository(mysql).count_distinct_conversations()
-        msg_count = await ConversationRepository(mysql).count_messages()
-    except Exception:
-        pass  # ponytail: conversation_messages表可能未建(无对话时)
+    counts: dict[str, object] = {}
+    count_errors: list[str] = []
+    # FIX-05: 计数失败必须可见(旧except:pass静默返回部分0, HTTP 200让前端显示绿色"实时")
+    for name, fn in (
+        ("jobs", lambda: IndexingJobRepository(mysql).count_by_status()),
+        ("documents", lambda: DocumentRepository(mysql).count()),
+        ("chunks", lambda: ChunkRepository(mysql).count()),
+        ("conversations", lambda: ConversationRepository(mysql).count_distinct_conversations()),
+        ("messages", lambda: ConversationRepository(mysql).count_messages()),
+    ):
+        try:
+            counts[name] = await fn()
+        except Exception as e:
+            counts[name] = None
+            count_errors.append(name)
+            log.warning("monitor_count_failed", item=name, error=type(e).__name__, msg=str(e)[:120])
+    jobs = counts.get("jobs") or {}
+    doc_count = counts.get("documents") if counts.get("documents") is not None else 0
+    chunk_count = counts.get("chunks") if counts.get("chunks") is not None else 0
+    conv_count = counts.get("conversations") if counts.get("conversations") is not None else 0
+    msg_count = counts.get("messages") if counts.get("messages") is not None else 0
 
     # ponytail: mysql健康真实ping(原硬编码"ok", 连接池坏也显示ok)
     deps = {"mysql": "unknown", "qdrant": "unknown", "oss": "unknown"}
@@ -80,7 +93,9 @@ async def metrics(user: dict = Depends(get_current_user),
 
     return {"jobs": jobs, "documents": doc_count, "chunks": chunk_count,
             "conversations": conv_count, "messages": msg_count, "dependencies": deps,
-            "memory": memory}
+            "memory": memory,
+            "degraded": bool(count_errors),  # FIX-05: 任一计数失败→前端可识别并显示失败/重试, 不再假0
+            "count_errors": count_errors}
 
 
 @router.post("/memory/consolidate")

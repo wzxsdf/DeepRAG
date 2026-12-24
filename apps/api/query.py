@@ -206,13 +206,14 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
     resolved_kb_ids = await _resolve_query_kb_ids(req.kb_ids, user_id, mysql)
 
     # ponytail: 缓存检查 - 先尝试从缓存获取结果(仅非多轮的首问走缓存, 多轮带conversation_id不缓存)
-    cache = get_hybrid_cache()
+    cache = get_hybrid_cache(mysql=mysql)  # FIX-05: 绑定DB权威世代(跨进程失效; 单例首绑后续复用)
     cache_filters = {
         "tenant_id": tenant_id,
         "user_id": user_id,  # P3: 答案缓存按用户隔离(不同用户同问题不复用)
         "kb_ids": resolved_kb_ids,  # 按生效范围作缓存键(显式选择与解析出的等价范围可共享)
         "mode": req.mode
     }
+    start_generation = await cache.current_generation(cache_filters)  # FIX-05: 计算前世代(set做CAS)
     if not req.conversation_id:  # ponytail: 多轮对话不缓存(上下文相关, 缓存易错)
         cached_result = await cache.get_query_result(req.question, cache_filters, req.mode)
         if cached_result:
@@ -266,9 +267,11 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
         "source": values.get("source", "")
     }
 
-    # ponytail: 异步缓存结果 - 不阻塞响应(仅单轮缓存)
+    # ponytail: 异步缓存结果 - 不阻塞响应(仅单轮缓存); FIX-05: 带计算前世代做CAS,
+    # 计算期间发生上传/删除失效(世代推进)时, 旧答案不再写入新世代被后续查询命中
     if not req.conversation_id:
-        asyncio.create_task(cache.set_query_result(req.question, response_data, cache_filters, req.mode))
+        asyncio.create_task(cache.set_query_result(req.question, response_data, cache_filters,
+                                                   req.mode, generation=start_generation))
 
     return QueryResponse(**response_data)
 
