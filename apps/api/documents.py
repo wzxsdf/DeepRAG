@@ -30,8 +30,10 @@ _PDF_MAGIC = b"%PDF-"
 
 
 def _ticket_expired(ticket: dict) -> bool:
-    """票据过期判断: 票据expires_at由MySQL NOW()生成(服务器本地时间), 对比本地naive now.
-    兼容datetime对象与ISO字符串(Fake/真实MySQL两种返回形态)."""
+    """票据过期判断(FIX-04口径修正): expires_at与判定都基于MySQL服务器NOW() —
+    此前用Python本地naive now对比, MySQL(UTC容器/服务器)与应用机(UTC+8)时钟不一致时
+    新票据瞬间'过期'8小时(真实环境全量误杀, FakeMySQL从未暴露). 此函数保留给
+    无DB时钟可用的展示层兜底; 路由判定已改为UploadTicketRepository.is_expired(DB NOW())."""
     exp = ticket.get("expires_at")
     if not exp:
         return False
@@ -49,7 +51,7 @@ async def purge_document(document_id: str, user_id: str, mysql: MySQLStore, oss:
                          qdrant: QdrantWriter, tenant_id: str = "default"):
     """物理清理文档数据，并在删除前失效租户查询缓存."""
     from src.cache import get_hybrid_cache
-    await get_hybrid_cache().invalidate_scope(tenant_id)
+    await get_hybrid_cache(mysql=mysql).invalidate_scope(tenant_id)  # FIX-05: DB权威世代(跨进程)
     version_repo = DocumentVersionRepository(mysql)
     doc_repo = DocumentRepository(mysql)
     chunk_repo = ChunkRepository(mysql)
@@ -131,8 +133,9 @@ async def confirm_upload(req: ConfirmUploadRequest,
                          user=Depends(get_current_user),
                          mysql: MySQLStore = Depends(get_mysql),
                          oss: OssStore = Depends(get_oss)) -> DocumentResponse:
-    """确认上传,触发入库(WP-02): 凭票据校验归属/过期→KB可写(WP-01: 公共库403/并发删除409)→
-    对象存在/实际大小/SHA-256/PDF魔数→原子claim(幂等, 重放返回同一doc/version/job)→建档入队.
+    """确认上传,触发入库(WP-02/FIX-04): 凭票据校验归属/过期→KB可写(WP-01: 公共库403/并发删除409)→
+    对象存在/实际大小/SHA-256/PDF魔数→把已验证字节复制到确认区(不在presign路径上, 客户端无法再改)→
+    单事务原子确认(票据CONFIRMED+document/version/job三行同生共死, 幂等重放返回已提交结果).
     所有失败统一4xx, 不泄露其他用户的对象/票据存在性."""
     tickets = UploadTicketRepository(mysql)
     ticket = await tickets.get(req.upload_id)
@@ -144,7 +147,7 @@ async def confirm_upload(req: ConfirmUploadRequest,
         raise HTTPException(410, "上传票据已过期或已失败, 请重新上传")
     if ticket["status"] != "PENDING":
         raise HTTPException(409, "上传票据状态异常, 请重新上传")
-    if _ticket_expired(ticket):
+    if await tickets.is_expired(req.upload_id):  # FIX-04: 与DB同钟判定(旧本地时钟对比在时区差下误杀全量新票)
         raise HTTPException(410, "上传票据已过期, 请重新上传")  # PENDING但过期(清理循环还没跑到)
     # 并发保护 — KB正在删除/已删除则拒绝(409); WP-01: 公共库只读403/非owner 403
     kb = ensure_kb_writable(await KBRepository(mysql).get(ticket["kb_id"]), user["user_id"])
@@ -161,21 +164,43 @@ async def confirm_upload(req: ConfirmUploadRequest,
     if info.head[:5] != _PDF_MAGIC:
         raise HTTPException(400, "文件内容非PDF(仅按内容校验, 不信任Content-Type)")
 
+    # FIX-04: 校验通过的字节立即复制到确认区(presigned URL只绑raw/ key, 客户端永远改不到confirmed/)
+    # 入库(worker)只读确认区 — 原始presigned URL过期内再PUT覆盖也不再影响入库内容
     document_id, version_id, job_id = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
-    # WP-02幂等: 原子claim(PENDING→CONFIRMED绑定id), 并发/重放只有一个赢家
-    if not await tickets.claim(req.upload_id, user["user_id"], document_id, version_id, job_id):
-        ticket = await tickets.get(req.upload_id)  # 并发对手已确认 → 幂等返回其结果
+    confirmed_key = f"confirmed/{version_id}/{version_id}.pdf"
+    try:
+        await oss.copy_object(ticket["oss_key"], confirmed_key)
+    except KeyError:
+        raise HTTPException(400, "上传对象不存在, 请完成上传后再确认")
+    except Exception as e:
+        from src.core.logging import log
+        log.warning("confirm_copy_failed", upload_id=req.upload_id,
+                    error=type(e).__name__, msg=str(e)[:200])
+        raise HTTPException(502, "确认副本创建失败, 请稍后重试")
+    # FIX-04: 单事务原子确认(claim+三INSERT; 任一失败全回滚, 票据仍PENDING可重试, 不再产生假CONFIRMED)
+    try:
+        ok = await tickets.confirm_atomic(req.upload_id, user["user_id"], document_id=document_id,
+                                          version_id=version_id, job_id=job_id,
+                                          oss_key=confirmed_key, sha256=info.sha256)
+    except Exception as e:
+        from src.core.logging import log
+        log.warning("confirm_tx_failed", upload_id=req.upload_id,
+                    error=type(e).__name__, msg=str(e)[:200])
+        raise HTTPException(503, "确认失败(数据库异常), 票据未消耗, 请稍后重试")
+    if not ok:
+        # 并发对手已确认 → 清掉本请求刚建的副本(唯一key, 不影响赢家副本)并幂等重放其结果
+        try:
+            await oss.delete(confirmed_key)
+        except Exception:
+            pass  # 孤儿副本由清理补偿; 不影响正确性(该key不被任何版本引用)
+        ticket = await tickets.get(req.upload_id)
         if ticket and ticket["status"] == "CONFIRMED":
             return await _idempotent_confirm_response(ticket, mysql)
         raise HTTPException(409, "上传确认冲突, 请重试")
     try:
-        await DocumentRepository(mysql).create(document_id, ticket["kb_id"], ticket["title"])
-        await DocumentVersionRepository(mysql).create(version_id, document_id, ticket["oss_key"],
-                                                      ticket["file_size"], info.sha256)
-        await IndexingJobRepository(mysql).create(job_id, version_id)
+        await oss.delete(ticket["oss_key"])  # raw副本使命完成(最佳努力; 失败不影响入库, 读的是confirmed/)
     except Exception:
-        await tickets.mark_failed(req.upload_id, "建档失败")  # 票据置FAILED, 用户可重传; 孤儿对象由清理循环回收
-        raise
+        pass
     # WP-03: 不再进程内BackgroundTasks执行入库 — job=PENDING由独立worker认领
     # (python -m apps.worker.runner / deeprag worker; compose full栈自带worker服务)
     return DocumentResponse(document_id=document_id, version_id=version_id, status="PENDING")
@@ -208,10 +233,13 @@ async def retry_document(document_id: str, user=Depends(get_current_user),
 
 
 async def _idempotent_confirm_response(ticket: dict, mysql: MySQLStore) -> DocumentResponse:
-    """已确认票据的幂等回放: 返回首次绑定的doc/version(状态取文档实际值, 不伪造PENDING)."""
+    """已确认票据的幂等回放: FIX-04原子确认保证CONFIRMED必有完整记录; 记录缺失(文档随后被删/清理)
+    如实404, 不再把缺失记录当PENDING假成功(FIX-04验收指名要消灭的可观察状态)."""
     d = await DocumentRepository(mysql).get_detail(ticket["document_id"])
+    if d is None:
+        raise HTTPException(404, "文档不存在或已删除")
     return DocumentResponse(document_id=ticket["document_id"], version_id=ticket["version_id"],
-                            status=d.status if d else "PENDING")
+                            status=d.status)
 
 
 async def cleanup_expired_uploads(mysql: MySQLStore, oss: OssStore, limit: int = 100) -> int:

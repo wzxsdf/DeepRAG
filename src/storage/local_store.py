@@ -14,7 +14,8 @@ from urllib.parse import quote
 from .protocol import ObjectInspect, ObjectMeta, PresignedUpload
 
 # 允许经签名路由访问的key前缀(与OssStore实际使用的key布局一致; presign_upload只产raw/)
-ALLOWED_KEY_PREFIXES = ("raw/", "parsed/", "chunks/", "parent_chunks/")
+# FIX-04: confirmed/ 是确认后的不可变副本(只读给签名GET预览; presign_upload永不产出该前缀, 不可经URL写)
+ALLOWED_KEY_PREFIXES = ("raw/", "confirmed/", "parsed/", "chunks/", "parent_chunks/")
 
 
 def object_key_allowed(key: str) -> bool:
@@ -92,6 +93,25 @@ class LocalObjectStore:
                 raise FileNotFoundError(key)
             return path.read_bytes()
         return await asyncio.to_thread(_get)
+
+    async def copy_object(self, src_key: str, dst_key: str) -> ObjectMeta:
+        """FIX-04: 磁盘分块复制(1MB块, 不整包进内存). 源不存在→FileNotFoundError."""
+        def _copy() -> ObjectMeta:
+            src = self._resolve(src_key)
+            if not src.is_file():
+                raise FileNotFoundError(src_key)
+            dst = self._resolve(dst_key)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            h = hashlib.sha256()
+            with src.open("rb") as fin, dst.open("wb") as fout:
+                while True:
+                    block = fin.read(1024 * 1024)
+                    if not block:
+                        break
+                    fout.write(block)
+                    h.update(block)
+            return ObjectMeta(key=dst_key, size=dst.stat().st_size, etag=h.hexdigest())
+        return await asyncio.to_thread(_copy)
 
     async def inspect(self, key: str) -> ObjectInspect | None:
         """WP-02: 分块流式读一遍 → 大小/sha256/头部字节(不为校验整读进内存). 不存在→None."""

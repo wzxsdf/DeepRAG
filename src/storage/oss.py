@@ -73,6 +73,19 @@ class OssStore(ObjectStore):
         # ponytail: 预签名GET URL, 供前端文档预览(原PDF在线查看) (本地签名, 无网络IO)
         return self.bucket.sign_url("GET", key, expires)
 
+    async def copy_object(self, src_key: str, dst_key: str) -> ObjectMeta:
+        """FIX-04: OSS服务端复制(数据不流经客户端; presigned URL覆盖窗口从此与入库字节无关).
+        源不存在→KeyError."""
+        def _copy() -> ObjectMeta:
+            try:
+                self.bucket.head_object(src_key)
+            except oss2.exceptions.NoSuchKey:
+                raise KeyError(src_key)
+            self.bucket.copy_object(self.bucket.bucket_name, src_key, dst_key)
+            meta = self.bucket.head_object(dst_key)
+            return ObjectMeta(key=dst_key, size=meta.content_length, etag=meta.etag)
+        return await asyncio.to_thread(_copy)
+
     async def delete(self, key: str):
         # ponytail: 删单个对象, 幂等(不存在静默)
         try:

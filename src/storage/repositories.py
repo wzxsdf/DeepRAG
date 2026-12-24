@@ -579,6 +579,29 @@ class ConversationRepository:
         return (r or {}).get("c", 0)
 
 
+class CacheEpochRepository:
+    """FIX-05: 查询缓存世代的DB权威存储 — 跨进程失效的正确性来源.
+    旧实现世代存Redis且失效失败只置"本进程"停用标志: 独立worker执行invalidate_scope失败时,
+    API进程毫无感知, 旧答案继续命中到TTL. 现bump=DB单行原子自增: 任何进程读世代都拿到新值,
+    旧世代key自然不可达, 与Redis可用性完全解耦(Redis挂→miss, 不会读到旧结果)."""
+
+    def __init__(self, mysql: MySQLStore):
+        self._m = mysql
+
+    async def get_epoch(self, tenant_id: str) -> str:
+        r = await self._m.fetchrow("SELECT epoch FROM cache_epochs WHERE tenant_id=%s", tenant_id)
+        return str(r["epoch"]) if r else "0"
+
+    async def bump(self, tenant_id: str) -> int:
+        """原子自增(不存在则置1)并返回新世代. 单行UPDATE即跨进程失效点 — 之后所有进程的缓存读
+        都落在新世代key上; 失效自此不可能'部分进程不知道'."""
+        await self._m.execute(
+            "INSERT INTO cache_epochs (tenant_id, epoch) VALUES (%s, 1) "
+            "ON DUPLICATE KEY UPDATE epoch=epoch+1", tenant_id)
+        r = await self._m.fetchrow("SELECT epoch FROM cache_epochs WHERE tenant_id=%s", tenant_id)
+        return int(r["epoch"]) if r else 1
+
+
 class UploadTicketRepository:
     """WP-02: 上传票据 — presign绑定user/kb/key/大小/过期, confirm凭票校验;
     裸oss_key不再是授权凭据(key泄露也无法跨用户确认). 首次confirm原子claim绑定doc/version/job id,
@@ -598,13 +621,59 @@ class UploadTicketRepository:
         r = await self._m.fetchrow("SELECT * FROM upload_tickets WHERE id=%s", upload_id)
         return dict(r) if r else None
 
+    async def is_expired(self, upload_id: str) -> bool:
+        """FIX-04(真实MySQL验收发现): 过期判断必须与DB同钟 — expires_at由MySQL NOW()生成,
+        旧实现用Python本地naive now对比, MySQL容器/服务器是UTC而应用机是UTC+8时
+        60分钟票据瞬间'过期'8小时(所有新票全部误杀). 以服务器NOW()判定, 任何时区组合都自洽."""
+        r = await self._m.fetchrow(
+            "SELECT (expires_at <= NOW()) AS expired FROM upload_tickets WHERE id=%s", upload_id)
+        return bool(r and r["expired"])
+
     async def claim(self, upload_id: str, user_id: str, document_id: str, version_id: str, job_id: str) -> bool:
-        """原子认领(PENDING→CONFIRMED并绑定id): 并发两confirm只有一个rowcount=1; 过期票不可认领."""
+        """原子认领(PENDING→CONFIRMED并绑定id): 并发两confirm只有一个rowcount=1; 过期票不可认领.
+        (FIX-04后confirm主路径走confirm_atomic单事务; 本方法保留给需要单独认领的运维/迁移场景.)"""
         rowcount = await self._m.execute(
             "UPDATE upload_tickets SET status='CONFIRMED', document_id=%s, version_id=%s, job_id=%s, "
             "confirmed_at=NOW() WHERE id=%s AND user_id=%s AND status='PENDING' AND expires_at > NOW()",
             document_id, version_id, job_id, upload_id, user_id)
         return rowcount == 1
+
+    async def confirm_atomic(self, upload_id: str, user_id: str, *, document_id: str, version_id: str,
+                             job_id: str, oss_key: str, sha256: str) -> bool:
+        """FIX-04: 确认原子化 — 票据claim(PENDING→CONFIRMED绑定id)与documents/document_versions/
+        indexing_jobs三行INSERT同一事务: 要么票据CONFIRMED且三行齐备, 要么全部回滚票据仍PENDING可重试.
+        旧行为(claim独立autocommit+三条INSERT各自autocommit)在INSERT中途崩溃/失败时留下
+        'CONFIRMED但无文档'的假成功态, 且FAILED票据的孤儿行不回滚 — 真实MySQL事务消灭该窗口.
+        归属/状态判定用事务内SELECT...FOR UPDATE(rowcount在此不承担判定), 并发确认只有一个赢家.
+        oss_key=确认区不可变副本key(非raw上传key); 失败返回False由调用方幂等重放/报冲突."""
+        async with self._m.dedicated_conn() as conn:
+            await conn.begin()
+            try:
+                row = await conn.fetchrow(
+                    "SELECT user_id, status, kb_id, title, file_size, expires_at, NOW() AS db_now "
+                    "FROM upload_tickets WHERE id=%s FOR UPDATE", upload_id)
+                if (not row or row["user_id"] != user_id or row["status"] != "PENDING"
+                        or row["expires_at"] <= row["db_now"]):
+                    await conn.rollback()  # 已被并发对手确认/非本人/已过期/状态异常 → 调用方重读取回真值
+                    return False
+                await conn.execute(
+                    "UPDATE upload_tickets SET status='CONFIRMED', document_id=%s, version_id=%s, "
+                    "job_id=%s, confirmed_at=NOW() WHERE id=%s", document_id, version_id, job_id, upload_id)
+                await conn.execute(
+                    "INSERT INTO documents (id, kb_id, title) VALUES (%s, %s, %s)",
+                    document_id, row["kb_id"], row["title"])
+                await conn.execute(
+                    "INSERT INTO document_versions (id, document_id, oss_key, file_size, sha256, status) "
+                    "VALUES (%s,%s,%s,%s,%s,'UPLOADED')", version_id, document_id, oss_key,
+                    row["file_size"], sha256)
+                await conn.execute(
+                    "INSERT INTO indexing_jobs (id, version_id, stage, status) VALUES (%s,%s,'PARSING','PENDING')",
+                    job_id, version_id)
+                await conn.commit()
+                return True
+            except Exception:
+                await conn.rollback()  # 任一INSERT失败: 三行+票据状态全部回滚, 票据仍PENDING可重试
+                raise
 
     async def mark_failed(self, upload_id: str, error: str):
         await self._m.execute(

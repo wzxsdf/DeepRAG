@@ -135,6 +135,22 @@ def _extract_pdf_texts(pdf_data: bytes) -> List[Dict]:
     return texts
 
 
+async def ensure_object_matches(store: Any, oss_key: str, *, file_size: int | None,
+                                sha256: str | None) -> None:
+    """FIX-04: worker解析前重验(与confirm同一口径: 存在/大小/SHA-256/PDF魔数, 全部流式不整包).
+    入库字节来自确认区confirmed/{vid}/副本; 即使该对象被有写权限的路径篡改, 也在解析前拒绝,
+    job以可读error失败(走正常重试/终态路径), 不改旧活跃版本. 校验缺失列(老数据)时跳过对应项."""
+    info = await store.inspect(oss_key)
+    if info is None:
+        raise ValueError(f"待入库对象不存在: {oss_key}(可能已被清理)")
+    if file_size is not None and info.size != int(file_size):
+        raise ValueError(f"对象大小与登记不符(实际{info.size}, 登记{file_size}) — 内容疑似被替换, 拒绝入库")
+    if sha256 and info.sha256 and info.sha256.lower() != str(sha256).lower():
+        raise ValueError("对象SHA-256与登记不符 — 内容疑似被替换, 拒绝入库")
+    if info.head[:5] != b"%PDF-":
+        raise ValueError("对象内容非PDF(魔数校验失败) — 拒绝入库")
+
+
 async def parse_document_from_oss(version_id: str, oss_key: str, oss_store: Any = None) -> Dict:
     """从OSS解析文档(PyMuPDF, 保留页码+段落块). Docling因Win中文路径编码bug弃用.
     ponytail: fitz解析是同步CPU密集操作, to_thread包裹避免阻塞事件循环(评审修复20261126).

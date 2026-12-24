@@ -137,12 +137,7 @@ async def _init_db(store):
     return out
 
 
-@pytest.fixture
-def fenced_store(it_loop_run, it_fresh_db):
-    """已init_db的随机独立库(worker fencing用例的真相源)."""
-    store = it_loop_run(it_fresh_db())
-    it_loop_run(_init_db(store))
-    return store
+# fenced_store已上移conftest(上传确认用例共用同一真相源fixture)
 
 
 # ---------- 1. claim: 真实认领/30并发互斥/不串行 ----------

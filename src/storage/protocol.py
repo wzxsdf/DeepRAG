@@ -87,6 +87,11 @@ class ObjectStore(Protocol):
         """流式校验对象(WP-02): 返回大小/sha256/头部字节; 不存在→None"""
         ...
 
+    async def copy_object(self, src_key: str, dst_key: str) -> ObjectMeta:
+        """FIX-04: 复制对象到确认区(不经过客户端内存): OSS=服务端copy, local=磁盘分块复制.
+        源不存在→KeyError/FileNotFoundError. 入库字节自此只来自已校验的不可变副本."""
+        ...
+
     async def health(self) -> bool:
         """WP-07: 后端可用性探测(就绪探针/监控用) — local=目录可写, oss=bucket可达"""
         ...

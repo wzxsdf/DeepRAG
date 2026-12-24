@@ -127,6 +127,29 @@ def it_root_connect():
     return _it_root_connect
 
 
+def real_pdf_bytes(*lines: str) -> bytes:
+    """FIX-08A: 用PyMuPDF生成合法单页PDF(含真实CJK文本) — 假字节`%PDF-{json}`会让fitz.open抛
+    FileDataError; 默认helv字体写中文提取出来全是'·', 必须用内置中文字体china-s."""
+    import fitz
+
+    doc = fitz.open()
+    try:
+        page = doc.new_page()
+        y = 72
+        for line in lines or ("DeepRAG集成测试正文",):
+            page.insert_text((72, y), line, fontname="china-s")
+            y += 16
+        return doc.tobytes()
+    finally:
+        doc.close()
+
+
+@pytest.fixture
+def make_real_pdf():
+    """真实PDF工厂(以fixture注入, 规避测试包对conftest的直接import限制)."""
+    return real_pdf_bytes
+
+
 @pytest.fixture
 def it_downgrade_040():
     """0.4.0旧结构降级helper: async (store) -> None(剥离迁移产物+清迁移记录)."""
@@ -178,3 +201,13 @@ def it_fresh_db(it_loop):
         finally:
             conn.close()
     it_loop.run_until_complete(_cleanup())
+
+
+@pytest.fixture
+def fenced_store(it_loop_run, it_fresh_db):
+    """已init_db的随机独立库(worker fencing/上传确认用例的真相源)."""
+    store = it_loop_run(it_fresh_db())
+    from src.cli.db import init_db
+    out = it_loop_run(init_db(store))
+    assert not out["failed"], f"独立库初始化失败: {out['failed']}"
+    return store

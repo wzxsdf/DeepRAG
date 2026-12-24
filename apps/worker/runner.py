@@ -62,10 +62,11 @@ class IngestionWorker:
             raise LeaseLostError(f"job={job_id} 租约已被接管, 中止本次处理")
 
     async def _load_context(self, version_id: str) -> dict | None:
-        """version→document→kb上下文(oss_key/document_id/kb_id/tenant_id/软删标记)."""
+        """version→document→kb上下文(oss_key/file_size/sha256/document_id/kb_id/tenant_id/软删标记).
+        FIX-04: 带出file_size/sha256 — worker解析前对确认区对象重验(确认后被覆盖的内容在此拒绝)."""
         mysql = await self._db()
         r = await mysql.fetchrow(
-            "SELECT v.oss_key, v.document_id, d.kb_id, d.deleted_at, k.tenant_id "
+            "SELECT v.oss_key, v.file_size, v.sha256, v.document_id, d.kb_id, d.deleted_at, k.tenant_id "
             "FROM document_versions v "
             "JOIN documents d ON d.id=v.document_id "
             "LEFT JOIN knowledge_bases k ON k.id=d.kb_id "
@@ -162,6 +163,11 @@ class IngestionWorker:
             await versions.update_status(version_id, "PARSING")
             await jobs.update(job_id, "RUNNING", stage="PARSING")
             oss = await self._oss_client()
+            # FIX-04: 解析前重验确认区对象(存在/大小/SHA-256/PDF魔数) — 确认后被覆盖的内容在此拒绝,
+            # job以可读error失败且不改旧活跃版本; validate失败属明确失败, 不再继续解析可疑字节
+            from apps.worker.ingestion_core import ensure_object_matches
+            await ensure_object_matches(oss, ctx["oss_key"],
+                                        file_size=ctx.get("file_size"), sha256=ctx.get("sha256"))
             parsed = await parse_document_from_oss(version_id, ctx["oss_key"], oss_store=oss)
 
             self._check_fence(lease_lost, job_id)  # FIX-03: 心跳标志即时中止
@@ -189,7 +195,8 @@ class IngestionWorker:
                 return await self._cancel_job(job_id, version_id, "发布冲突(文档已删除), 任务取消")
             if outcome == "SUCCESS":
                 from src.cache import get_hybrid_cache
-                await get_hybrid_cache().invalidate_scope(ctx.get("tenant_id") or "default")
+                await get_hybrid_cache(mysql=mysql).invalidate_scope(
+                    ctx.get("tenant_id") or "default")  # FIX-05: DB权威世代, 失效跨进程可感知
                 return "SUCCESS"
             return "LEASE_LOST"  # 发布权校验失败: 事务已回滚, 不得动任何数据
         except LeaseLostError:
