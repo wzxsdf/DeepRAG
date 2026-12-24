@@ -166,13 +166,21 @@ async def _clear_previous_attempt(version_id: str, oss_store: Any, qdrant: Any, 
 async def index_chunks_to_qdrant(version_id: str, parsed_key: str, kb_id: str = "default", document_id: str = "",
                                  tenant_id: str = "default", oss_store: Any = None, qdrant: Any = None,
                                  mysql: Any = None, settings: Any = None,
-                                 embedder: Callable | None = None) -> Dict:
+                                 embedder: Callable | None = None,
+                                 should_abort: Callable[[], bool] | None = None) -> Dict:
     """切分+向量化+写Qdrant+写MySQL. kb_id/tenant_id/document_id写入chunk payload供检索过滤+按文档删除.
     WP-03: 依赖可注入; 写前清理本version旧数据(重试幂等); chunk总量有上限(防坏任务永远占租约).
-    ponytail: tenant_id原写死"default"(20261204修复) — 现由调用方从users表贯通传入."""
+    ponytail: tenant_id原写死"default"(20261204修复) — 现由调用方从users表贯通传入.
+    FIX-03: should_abort轮询回调(心跳租约丢失标志) — 写chunk的清点/批次/循环间都要检查,
+    租约过期后旧worker不得继续写入/覆盖(命中即抛LeaseLostError, 调用方按租约丢失收尾)."""
     from src.core.config import get_settings
     from src.storage.factory import build_object_store
     from src.storage.repositories import ChunkRepository
+
+    def _fence() -> None:
+        if should_abort is not None and should_abort():
+            from apps.worker.errors import LeaseLostError
+            raise LeaseLostError(f"version={version_id} 写入中途租约被接管, 中止剩余写入")
 
     s = settings or get_settings()
     store = oss_store or build_object_store(s)
@@ -217,18 +225,22 @@ async def index_chunks_to_qdrant(version_id: str, parsed_key: str, kb_id: str = 
         await mysql_store.connect()
     try:
         chunk_repo = ChunkRepository(mysql_store)
+        _fence()  # FIX-03: 清理旧attempt前
         await _clear_previous_attempt(version_id, store, q, chunk_repo)
+        _fence()  # FIX-03: upsert前(清完旧数据到写入新点之间是双owner竞态最危险的窗口)
         await q.insert_chunks(points)
 
         # ponytail: W3.2 父块单独落OSS(per parent_id), 供检索parent expansion
         seen_parents = set()
         for chunk in chunks_with_vectors:
+            _fence()  # FIX-03: 父块写循环批次间
             pid = chunk.get("parent_id")
             if pid and pid not in seen_parents and chunk.get("parent_content"):
                 await store.put(f"parent_chunks/{pid}.txt", chunk["parent_content"].encode())
                 seen_parents.add(pid)
 
         for chunk in chunks_with_vectors:
+            _fence()  # FIX-03: child chunk写循环逐条
             chunk_oss_key = f"chunks/{version_id}/{chunk['id']}.txt"
             await store.put(chunk_oss_key, chunk["content"].encode())
             # MySQL没有数组,heading_path转为JSON字符串

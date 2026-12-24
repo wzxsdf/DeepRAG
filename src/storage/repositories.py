@@ -301,6 +301,15 @@ class DocumentVersionRepository:
         await self._m.execute("UPDATE document_versions SET status=%s WHERE id=%s", status, version_id)
 
 
+def _owns_job_row(row: dict | None, worker_id: str) -> bool:
+    """fencing判据(发布/终态/取消三处共用; FIX-03): FOR UPDATE取到的行存在 + 仍归属该worker
+    + status=RUNNING + 租约未过期(与DB当前时间NOW()同行取出, 避免应用/DB时钟偏移)."""
+    return bool(row and row.get("worker_id") == worker_id and row.get("status") == "RUNNING"
+                and row.get("lease_expires_at") is not None
+                and row.get("db_now") is not None
+                and row["lease_expires_at"] > row["db_now"])
+
+
 class IndexingJobRepository:
     def __init__(self, mysql: MySQLStore):
         self._m = mysql
@@ -336,33 +345,88 @@ class IndexingJobRepository:
         rows = await self._m.fetch("SELECT status, COUNT(*) AS c FROM indexing_jobs GROUP BY status")
         return {r["status"]: r["c"] for r in rows}
 
-    # ---------- WP-03: 独立worker的claim/租约/重试/终态 ----------
+    # ---------- WP-03: 独立worker的claim/租约/重试/终态(FIX-03按真实MySQL验收重写) ----------
 
     async def claim_next(self, worker_id: str, lease_seconds: int) -> dict | None:
-        """原子认领下一条可执行任务(等价单条UPDATE, autocommit下天然互斥):
-        候选=PENDING到期 或 RUNNING但租约已过期(worker崩溃遗留); 认领即attempts+1并记录租约.
-        多worker并发时MySQL行锁保证同一任务只被一个UPDATE命中; 输家子查询返回空/命中0行."""
-        claimed = await self._m.execute(
-            "UPDATE indexing_jobs "
-            "SET status='RUNNING', worker_id=%s, lease_expires_at=DATE_ADD(NOW(), INTERVAL %s SECOND), "
-            "    attempts=attempts+1, updated_at=NOW() "
-            "WHERE id = (SELECT id FROM ("
-            "  SELECT id FROM indexing_jobs "
-            "  WHERE (status='PENDING' AND (next_run_at IS NULL OR next_run_at <= NOW())) "
-            "     OR (status='RUNNING' AND lease_expires_at IS NOT NULL AND lease_expires_at < NOW()) "
-            "  ORDER BY COALESCE(next_run_at, created_at) LIMIT 1) AS candidate)")
-        if claimed != 1:
-            return None
-        r = await self._m.fetchrow(
-            "SELECT * FROM indexing_jobs WHERE worker_id=%s AND status='RUNNING' "
-            "ORDER BY updated_at DESC LIMIT 1", worker_id)
+        """原子认领下一条可执行任务. FIX-03: 事务内 SELECT...FOR UPDATE SKIP LOCKED 取精确id,
+        同事务按id更新租约并按主键取回该行 — 旧实现(派生表UPDATE无参数→真实MySQL TypeError;
+        返回按worker_id ORDER BY updated_at猜最新行, 同worker并发认领多任务时有歧义)废弃.
+        候选=PENDING到期 或 RUNNING租约过期(NULL租约视为过期, 与迁移002的回收互为双保险).
+        多worker并发: 行锁+SKIP LOCKED保证同一任务只被一个事务认领, 其余跳过取下一行/返回None."""
+        async with self._m.dedicated_conn() as conn:
+            await conn.begin()
+            try:
+                row = await conn.fetchrow(
+                    "SELECT id FROM indexing_jobs "
+                    "WHERE (status='PENDING' AND (next_run_at IS NULL OR next_run_at <= NOW())) "
+                    "   OR (status='RUNNING' AND (lease_expires_at IS NULL OR lease_expires_at < NOW())) "
+                    "ORDER BY COALESCE(next_run_at, created_at) "
+                    "LIMIT 1 FOR UPDATE SKIP LOCKED")
+                if not row:
+                    await conn.rollback()  # 无可认领任务(空事务)
+                    return None
+                await conn.execute(
+                    "UPDATE indexing_jobs "
+                    "SET status='RUNNING', worker_id=%s, "
+                    "    lease_expires_at=DATE_ADD(NOW(), INTERVAL %s SECOND), "
+                    "    attempts=attempts+1, updated_at=NOW() "
+                    "WHERE id=%s", worker_id, lease_seconds, row["id"])
+                await conn.commit()
+            except Exception:
+                await conn.rollback()
+                raise
+        return await self.get(row["id"])
+
+    async def get(self, job_id: str) -> dict | None:
+        """按主键取任务行(认领后取回被认领的精确任务; 与按worker_id猜行不同, 无歧义)."""
+        r = await self._m.fetchrow("SELECT * FROM indexing_jobs WHERE id=%s", job_id)
         return dict(r) if r else None
 
-    async def heartbeat(self, job_id: str, worker_id: str, lease_seconds: int) -> int:
-        """续租(fencing): 只在任务仍归属该worker时延长租约; rowcount=0说明租约已丢(被接管), 调用方须中止."""
-        return await self._m.execute(
-            "UPDATE indexing_jobs SET lease_expires_at=DATE_ADD(NOW(), INTERVAL %s SECOND) "
-            "WHERE id=%s AND worker_id=%s AND status='RUNNING'", lease_seconds, job_id, worker_id)
+    async def try_mark_cancelled(self, job_id: str, worker_id: str) -> bool:
+        """FIX-03: 原子取得取消所有权 — 仅当任务仍归属该worker且RUNNING(租约未过期)时置CANCELLED.
+        返回True=本worker真正改了状态, 调用方才可清理Qdrant/chunks; False=已终态(SUCCESS等)/被接管/
+        租约过期, 绝不得删数据(旧实现无条件删除曾把SUCCESS版本的chunks删光)."""
+        async with self._m.dedicated_conn() as conn:
+            await conn.begin()
+            try:
+                row = await conn.fetchrow(
+                    "SELECT status, worker_id, lease_expires_at, NOW() AS db_now "
+                    "FROM indexing_jobs WHERE id=%s FOR UPDATE", job_id)
+                if not _owns_job_row(row, worker_id):
+                    await conn.rollback()
+                    return False
+                await conn.execute(
+                    "UPDATE indexing_jobs SET status='CANCELLED', stage='CANCELLED', error_msg=%s, "
+                    "worker_id=NULL, lease_expires_at=NULL, next_run_at=NULL WHERE id=%s",
+                    "文档已删除, 任务取消", job_id)
+                await conn.commit()
+                return True
+            except Exception:
+                await conn.rollback()
+                raise
+
+    async def heartbeat(self, job_id: str, worker_id: str, lease_seconds: int) -> bool:
+        """续租(fencing). FIX-03: 事务内显式SELECT...FOR UPDATE判定归属 — 不再用UPDATE rowcount推断
+        (NOW()秒级精度下同秒续租写入相同值, 变化行数=0会被误判成'租约已丢').
+        返回False=任务已不归属该worker/租约已过期, 调用方必须立即中止处理."""
+        async with self._m.dedicated_conn() as conn:
+            await conn.begin()
+            try:
+                row = await conn.fetchrow(
+                    "SELECT id FROM indexing_jobs "
+                    "WHERE id=%s AND worker_id=%s AND status='RUNNING' AND lease_expires_at > NOW() "
+                    "FOR UPDATE", job_id, worker_id)
+                if not row:
+                    await conn.rollback()
+                    return False
+                await conn.execute(
+                    "UPDATE indexing_jobs SET lease_expires_at=DATE_ADD(NOW(), INTERVAL %s SECOND), "
+                    "updated_at=NOW() WHERE id=%s", lease_seconds, job_id)
+                await conn.commit()
+                return True
+            except Exception:
+                await conn.rollback()
+                raise
 
     async def release(self, job_id: str, worker_id: str) -> int:
         """清租约标记(fenced) — SUCCESS/FAILED终态时调用, 避免残留worker_id误被claim候选扫到."""

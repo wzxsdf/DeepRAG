@@ -1,8 +1,9 @@
-"""WP-03: 持久化入库worker — 原子claim/租约fencing/幂等重试/原子发布/崩溃恢复/迟到写入不复活数据.
+"""WP-03/FIX-03: 持久化入库worker — fenced发布/取消所有权/租约心跳/幂等重试/写循环中止.
 
-调度语义=at-least-once + 幂等执行: 崩溃后过期租约可被重新认领; 重放靠确定性ID+写前清理收敛,
-不声称exactly-once. 全部离线假对象(假MySQL按SQL片段脚本化rowcount/出队行, 假Qdrant/OSS/embedder),
-不mock状态字符串糊弄恢复逻辑 — 恢复路径走的是真process_job/index_chunks代码."""
+调度语义=at-least-once + 幂等执行: 崩溃后过期租约可被重新认领; 重放靠确定性ID+写前清理收敛.
+本文件是**离线局部单测**(假MySQL按SQL片段/出队序列脚本化, 只验证编排逻辑与SQL形状);
+并发互斥/双owner发布/真实SQL正确性的验收证据在 tests/integration/test_worker_fencing_real_mysql.py
+(真实MySQL 8.0直连, 非fake) — 20261223验收已证明脚本化fake会掩盖真实SQL错误, 勿再以其为唯一依据."""
 
 import asyncio
 import json
@@ -16,22 +17,61 @@ from apps.worker.runner import IngestionWorker
 # ---------- fakes ----------
 
 
-class FakeWMySQL:
-    """按SQL片段脚本化rowcount的假MySQL; fetchrow按出队序列应答; 事务返回脚本化rowcounts."""
+class FakeWConn:
+    """dedicated_conn()会话返回的连接假对象: 与FakeWMySQL共享脚本队列/执行日志."""
 
-    def __init__(self, fetchrows=None, fetch=None, rowcounts=None, tx_rowcounts=None):
+    def __init__(self, store: "FakeWMySQL"):
+        self._store = store
+
+    async def fetchrow(self, sql, *args):
+        self._store.fetchrow_sqls.append(sql)
+        return self._store._fetchrows.pop(0) if self._store._fetchrows else None
+
+    async def fetch(self, sql, *args):
+        return self._store._fetch.pop(0) if self._store._fetch else []
+
+    async def execute(self, sql, *args):
+        self._store.executes.append(sql)
+        self._store.executed_args.append(args)
+        for part, rc in self._store._rowcounts.items():
+            if part in sql:
+                return rc
+        return 1
+
+    async def begin(self):
+        self._store.begins += 1
+
+    async def commit(self):
+        self._store.commits += 1
+
+    async def rollback(self):
+        self._store.rollbacks += 1
+
+
+class FakeWMySQL:
+    """按SQL片段脚本化rowcount的假MySQL; fetchrow按出队序列应答(FIX-03: fencing靠SELECT FOR UPDATE
+    判定归属, 队列行就是判定结果). dedicated_conn()自任会话连接(编排单测; 真实SQL行为由集成测试证明)."""
+
+    def __init__(self, fetchrows=None, fetch=None, rowcounts=None):
         self._fetchrows = list(fetchrows or [])
         self._fetch = list(fetch or [])
         self._rowcounts = rowcounts or {}      # SQL子串 → rowcount(顺序匹配, 先注册先命中)
-        self._tx_rowcounts = list(tx_rowcounts or [])
         self.executes: list[str] = []
         self.executed_args: list[tuple] = []
-        self.transactions: list[list[str]] = []
         self.fetchrow_sqls: list[str] = []
+        self.begins = self.commits = self.rollbacks = 0
 
     def on(self, sql_part: str, rowcount: int):
         self._rowcounts[sql_part] = rowcount
         return self
+
+    def dedicated_conn(self):
+        import contextlib
+
+        @contextlib.asynccontextmanager
+        async def _session():
+            yield FakeWConn(self)
+        return _session()
 
     async def fetchrow(self, sql, *args):
         self.fetchrow_sqls.append(sql)
@@ -49,9 +89,8 @@ class FakeWMySQL:
         return 1
 
     async def execute_transaction(self, queries):
-        self.transactions.append([s for s, _ in queries])
         self.executes.extend(s for s, _ in queries)
-        return self._tx_rowcounts.pop(0) if self._tx_rowcounts else [1] * len(queries)
+        return [1] * len(queries)
 
 
 class FakeQdrant:
@@ -163,16 +202,61 @@ async def test_index_over_chunk_cap_fails_readable():
                                      mysql=FakeWMySQL(), settings=s, embedder=fake_embed)
 
 
-# ---------- 2. worker编排: 成功发布/重试/终态/租约 ----------
+@pytest.mark.asyncio
+async def test_index_write_aborts_midway_when_lease_lost():
+    """FIX-03: should_abort(心跳租约丢失标志)在写循环批次间命中 → LeaseLostError, 不得upsert任何点."""
+    oss = FakeOss({"parsed/v1/document.json": PARSED.encode()})
+    q = FakeQdrant()
+    s = _fake_settings()
+    calls = {"n": 0}
+
+    def abort_after_clear():  # 清理旧attempt后第一次_fence命中 → 中止
+        calls["n"] += 1
+        return calls["n"] > 1
+
+    async def fake_embed(texts):
+        return [[0.1] for _ in texts]
+
+    from apps.worker.errors import LeaseLostError
+    with pytest.raises(LeaseLostError, match="租约被接管"):
+        await index_chunks_to_qdrant("v1", "parsed/v1/document.json", kb_id="kb1", document_id="doc1",
+                                     tenant_id="default", oss_store=oss, qdrant=q,
+                                     mysql=FakeWMySQL(fetch=[[], []]), settings=s,
+                                     embedder=fake_embed, should_abort=abort_after_clear)
+    assert q.upserts == [], "租约丢失后不得写入任何点"
+
+
+# ---------- 2. worker编排: fenced发布/取消所有权/重试/租约 ----------
 
 
 CTX = {"oss_key": "raw/v1/v1.pdf", "document_id": "doc1", "kb_id": "kb1",
        "deleted_at": None, "tenant_id": "default"}
 
 
-def _worker(mysql, **kw):
-    return IngestionWorker(settings=_fake_settings(**kw), mysql=mysql,
-                           qdrant=FakeQdrant(), oss=FakeOss({"parsed/v1/document.json": PARSED.encode()}))
+def _owned_row(job_id="j1", worker_id="w1"):
+    import datetime
+    return {"status": "RUNNING", "worker_id": worker_id,
+            "lease_expires_at": datetime.datetime(2026, 1, 2, 0, 0, 0),
+            "db_now": datetime.datetime(2026, 1, 1, 0, 0, 0)}
+
+
+def _worker(mysql, worker_id="w1", **kw):
+    w = IngestionWorker(settings=_fake_settings(**kw), mysql=mysql,
+                        qdrant=FakeQdrant(), oss=FakeOss({"parsed/v1/document.json": PARSED.encode()}))
+    w.worker_id = worker_id
+    return w
+
+
+def _happy_hb_row():
+    return {"id": "j1"}  # heartbeat的FOR UPDATE命中行
+
+
+async def fake_parse_ok(version_id, oss_key, oss_store=None):
+    return {"version_id": version_id, "parsed_key": "parsed/v1/document.json"}
+
+
+async def _noop_index(*a, **k):
+    return {"indexed_count": 0}
 
 
 @pytest.fixture
@@ -189,32 +273,38 @@ def no_cache_invalidate(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_worker_success_publishes_atomically(monkeypatch, no_cache_invalidate):
-    """正常入队→处理→INDEXED/SUCCESS: 发布必须是单事务(version INDEXED+active指针+job SUCCESS fenced)."""
-    m = FakeWMySQL(fetchrows=[dict(CTX), dict(CTX), dict(CTX)])  # 初载/中检/发布前终检
-    m.on("WHERE id=%s AND worker_id=%s AND status='RUNNING'", 1)  # heartbeat续租成功
-    m._tx_rowcounts = [[1, 1, 1]]
-
-    async def fake_parse(version_id, oss_key, oss_store=None):
-        return {"version_id": version_id, "parsed_key": "parsed/v1/document.json"}
-    monkeypatch.setattr("apps.worker.ingestion_core.parse_document_from_oss", fake_parse)
-    monkeypatch.setattr("apps.worker.ingestion_core.index_chunks_to_qdrant", _noop_index)  # 索引内部另有专项测试
+    """正常入队→处理→SUCCESS: 发布必须先证明发布权(SELECT FOR UPDATE归属判定)再单事务写三张表."""
+    m = FakeWMySQL(fetchrows=[
+        dict(CTX),        # 初载context
+        _happy_hb_row(),  # _ensure_lease #1
+        dict(CTX),        # 中检context
+        _happy_hb_row(),  # _ensure_lease #2
+        _happy_hb_row(),  # _ensure_lease #3
+        dict(CTX),        # 发布前终检context
+        _owned_row(),     # 发布: job行归属判定(FOR UPDATE) → 本worker所有
+        {"deleted_at": None},  # 发布: doc行未删
+    ])
+    monkeypatch.setattr("apps.worker.ingestion_core.parse_document_from_oss", fake_parse_ok)
+    monkeypatch.setattr("apps.worker.ingestion_core.index_chunks_to_qdrant", _noop_index)
 
     w = _worker(m)
     outcome = await w.process_job({"id": "j1", "version_id": "v1", "attempts": 1})
     assert outcome == "SUCCESS"
-    tx = m.transactions[-1]
-    assert "SET status='INDEXED' WHERE id=%s" in tx[0]
-    assert "SET d.active_version_id=%s" in tx[1] and "v.status IN ('INDEXED','READY')" in tx[1]
-    assert "d.deleted_at IS NULL" in tx[1], "已删文档不得切换指针"
-    assert "status='SUCCESS'" in tx[2] and "worker_id=%s" in tx[2], "job SUCCESS必须fenced到认领worker"
+    assert any("FOR UPDATE" in s for s in m.fetchrow_sqls), "发布权必须显式SELECT FOR UPDATE证明"
+    assert any("SET status='INDEXED' WHERE id=%s" in s for s in m.executes)
+    assert any("SET active_version_id=%s" in s for s in m.executes)
+    success_sql = next(s for s in m.executes if "status='SUCCESS'" in s)
+    assert "WHERE id=%s" in success_sql and "worker_id=%s" not in success_sql, \
+        "FIX-03: SUCCESS写在显式归属判定之后, UPDATE本身不再依赖rowcount守卫"
+    assert m.commits >= 1, "发布事务必须提交"
     assert no_cache_invalidate == ["default"], "成功发布后失效租户查询缓存"
 
 
 @pytest.mark.asyncio
 async def test_worker_transient_failure_schedules_backoff(monkeypatch):
-    """暂时失败→退避回PENDING(attempts未超限), 不置终态."""
-    m = FakeWMySQL(fetchrows=[dict(CTX)])
-    m.on("WHERE id=%s AND worker_id=%s AND status='RUNNING'", 1)
+    """暂时失败→退避回PENDING(attempts未超限), 不置终态; 退避UPDATE必须fenced到本worker."""
+    m = FakeWMySQL(fetchrows=[dict(CTX), _happy_hb_row()])
+    m.on("WHERE id=%s AND worker_id=%s AND status='RUNNING'", 1)  # schedule_retry guard命中
 
     async def fake_parse(version_id, oss_key, oss_store=None):
         raise RuntimeError("embedding endpoint 503")
@@ -229,9 +319,9 @@ async def test_worker_transient_failure_schedules_backoff(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_worker_final_failure_after_max_attempts(monkeypatch):
-    """超过最大尝试→version/job终态FAILED(单事务), 不会无限重试; 失败不得切换active指针."""
-    m = FakeWMySQL(fetchrows=[dict(CTX)])
+async def test_worker_final_failure_after_max_attempts_fenced(monkeypatch):
+    """超过最大尝试→fenced终态: 显式归属判定后 job FAILED+version FAILED; 失败不得切换active指针."""
+    m = FakeWMySQL(fetchrows=[dict(CTX), _happy_hb_row(), _owned_row()])  # ctx/hb/终态归属判定
 
     async def fake_parse(version_id, oss_key, oss_store=None):
         raise RuntimeError("永久性错误: 文档损坏")
@@ -240,98 +330,155 @@ async def test_worker_final_failure_after_max_attempts(monkeypatch):
     w = _worker(m)  # job_max_attempts=3
     outcome = await w.process_job({"id": "j1", "version_id": "v1", "attempts": 3})
     assert outcome == "FAILED"
-    tx = m.transactions[-1]
-    assert "status='FAILED'" in tx[0] and "indexing_jobs" in tx[0]
-    assert "SET status='FAILED'" in tx[1] and "document_versions" in tx[1]
-    assert not any("SET d.active_version_id" in s for s in m.executes), "旧活跃版本保持可检索(失败不切指针)"
+    failed_job_sql = next(s for s in m.executes if "indexing_jobs" in s and "status='FAILED'" in s)
+    assert "WHERE id=%s" in failed_job_sql
+    assert any("UPDATE document_versions SET status='FAILED' WHERE id=%s" in s for s in m.executes)
+    assert not any("active_version_id" in s for s in m.executes), "旧活跃版本保持可检索(失败不切指针)"
+
+
+@pytest.mark.asyncio
+async def test_worker_retry_skips_version_update_when_taken_over(monkeypatch):
+    """FIX-03: 退避guard 0行(已被接管)→LEASE_LOST且绝不再无条件改version(会干扰新owner)."""
+    m = FakeWMySQL(fetchrows=[dict(CTX), _happy_hb_row()])
+    m.on("WHERE id=%s AND worker_id=%s AND status='RUNNING'", 0)  # schedule_retry guard未命中
+
+    async def fake_parse(version_id, oss_key, oss_store=None):
+        raise RuntimeError("embedding endpoint 503")
+    monkeypatch.setattr("apps.worker.ingestion_core.parse_document_from_oss", fake_parse)
+
+    w = _worker(m)
+    outcome = await w.process_job({"id": "j1", "version_id": "v1", "attempts": 1})
+    assert outcome == "LEASE_LOST"
+    assert not any("UPDATE document_versions" in s and "'PENDING'" in s for s in m.executes), \
+        "接管后不得把version改成PENDING(新owner正在处理)"
 
 
 @pytest.mark.asyncio
 async def test_worker_lease_lost_aborts_without_status_change(monkeypatch):
-    """租约被接管(心跳0行)→立即中止, 不写SUCCESS/FAILED(新owner拥有该任务)."""
-    m = FakeWMySQL(fetchrows=[dict(CTX)])
-    m.on("WHERE id=%s AND worker_id=%s AND status='RUNNING'", 0)  # _ensure_lease续租失败
+    """租约被接管(心跳归属判定False)→立即中止, 不写SUCCESS/FAILED/CANCELLED(新owner拥有该任务)."""
+    m = FakeWMySQL(fetchrows=[dict(CTX), None])  # 初载ctx; 心跳FOR UPDATE无行=已归他人
     w = _worker(m)
     outcome = await w.process_job({"id": "j1", "version_id": "v1", "attempts": 1})
     assert outcome == "LEASE_LOST"
-    assert not any("status='SUCCESS'" in s or "status='FAILED'" in s for s in m.executes)
+    assert not any("status='SUCCESS'" in s or "status='FAILED'" in s or "status='CANCELLED'" in s
+                   for s in m.executes)
 
 
 @pytest.mark.asyncio
 async def test_worker_cancels_when_document_deleted_before_work(monkeypatch):
-    """文档已删→取消: job终态FAILED(cancel文案)+清本version点(迟到的worker不复活数据)."""
-    m = FakeWMySQL(fetchrows=[dict(CTX, deleted_at="2026-01-02 00:00:00")])
+    """文档已删→取消: 先原子取得取消所有权(仍归属本worker)→置CANCELLED→才清本version点."""
+    m = FakeWMySQL(fetchrows=[dict(CTX, deleted_at="2026-01-02 00:00:00"),  # 初载: 已删
+                              _owned_row()])  # 取消所有权判定: 本worker所有
     w = _worker(m)
     q = w._qdrant
     outcome = await w.process_job({"id": "j1", "version_id": "v1", "attempts": 1})
     assert outcome == "CANCELLED"
-    assert any("status='FAILED'" in s for s in m.executes)
+    cancel_sql = next(s for s in m.executes if "status='CANCELLED'" in s)
+    assert "WHERE id=%s" in cancel_sql
     assert q.deleted_versions == ["v1"], "取消必须清掉可能已写的点"
-    assert not any("SET d.active_version_id" in s for s in m.executes)
+    assert not any("active_version_id" in s for s in m.executes)
 
 
 @pytest.mark.asyncio
-async def test_publish_race_doc_deleted_cleans_orphan_points(monkeypatch):
-    m = FakeWMySQL(fetchrows=[dict(CTX)])
-    m.on("WHERE id=%s AND worker_id=%s AND status='RUNNING'", 1)
-    m._tx_rowcounts = [[1, 0, 0]]
-
-    async def fake_parse(version_id, oss_key, oss_store=None):
-        return {"version_id": version_id, "parsed_key": "parsed/v1/document.json"}
-    monkeypatch.setattr("apps.worker.ingestion_core.parse_document_from_oss", fake_parse)
-    monkeypatch.setattr("apps.worker.ingestion_core.index_chunks_to_qdrant",
-                        _noop_index)
-
+async def test_cancel_skips_cleanup_when_job_taken_over(monkeypatch):
+    """FIX-03: 取消所有权判定False(已SUCCESS/被接管)→绝不清点(旧实现曾删光SUCCESS版本chunks)."""
+    m = FakeWMySQL(fetchrows=[dict(CTX, deleted_at="2026-01-02 00:00:00"),  # 初载: 已删
+                              {"status": "SUCCESS", "worker_id": None,
+                               "lease_expires_at": None, "db_now": None}])  # 已被别人发布成功
     w = _worker(m)
     outcome = await w.process_job({"id": "j1", "version_id": "v1", "attempts": 1})
-    assert outcome == "CANCELLED"
-    assert w._qdrant.deleted_versions == ["v1"]
+    assert outcome == "LEASE_LOST"
+    assert w._qdrant.deleted_versions == [], "SUCCESS任务不得被迟到owner清点"
 
 
 @pytest.mark.asyncio
-async def test_publish_race_lease_taken_over_never_touches_data(monkeypatch, no_cache_invalidate):
-    """事务竞态: 指针切成功但job守卫0行(租约被接管)→绝不删数据(会清掉新owner刚写的)."""
-    m = FakeWMySQL(fetchrows=[dict(CTX), dict(CTX), dict(CTX)])  # 初载/中检/发布前终检
-    m.on("WHERE id=%s AND worker_id=%s AND status='RUNNING'", 1)
-    m._tx_rowcounts = [[1, 1, 0]]
-
-    async def fake_parse(version_id, oss_key, oss_store=None):
-        return {"version_id": version_id, "parsed_key": "parsed/v1/document.json"}
-    monkeypatch.setattr("apps.worker.ingestion_core.parse_document_from_oss", fake_parse)
+async def test_publish_lease_lost_rolls_back_never_touches_data(monkeypatch, no_cache_invalidate):
+    """发布权判定False(租约被接管)→LEASE_LOST回滚: 不写INDEXED/指针/SUCCESS, 不清点, 不失效缓存."""
+    m = FakeWMySQL(fetchrows=[
+        dict(CTX), _happy_hb_row(), dict(CTX), _happy_hb_row(), _happy_hb_row(), dict(CTX),
+        {"status": "RUNNING", "worker_id": "worker-B",  # 已被B接管
+         "lease_expires_at": __import__("datetime").datetime(2026, 1, 2),
+         "db_now": __import__("datetime").datetime(2026, 1, 1)},
+    ])
+    monkeypatch.setattr("apps.worker.ingestion_core.parse_document_from_oss", fake_parse_ok)
     monkeypatch.setattr("apps.worker.ingestion_core.index_chunks_to_qdrant", _noop_index)
 
     w = _worker(m)
     outcome = await w.process_job({"id": "j1", "version_id": "v1", "attempts": 1})
     assert outcome == "LEASE_LOST"
-    assert w._qdrant.deleted_versions == [], "接管竞态下不得清点"
+    assert not any("SET status='INDEXED'" in s or "active_version_id" in s or "status='SUCCESS'" in s
+                   for s in m.executes), "发布权失败后不得写任何数据"
+    assert w._qdrant.deleted_versions == [], "不得清点(新owner刚写的数据会被清掉)"
     assert no_cache_invalidate == [], "未完整发布不得失效缓存"
 
 
-async def _noop_index(*a, **k):
-    return {"indexed_count": 0}
+@pytest.mark.asyncio
+async def test_publish_doc_deleted_race_cleans_orphans_with_ownership(monkeypatch):
+    """发布竞态窗口文档被删(仍持有效租约)→DOC_DELETED→走所有权保护的取消+清点."""
+    m = FakeWMySQL(fetchrows=[
+        dict(CTX), _happy_hb_row(), dict(CTX), _happy_hb_row(), _happy_hb_row(), dict(CTX),
+        _owned_row(),                    # 发布: job归属判定通过
+        {"deleted_at": "2026-01-02"},    # 发布: doc已删(竞态窗口)
+        _owned_row(),                    # 取消: 所有权判定通过
+    ])
+    monkeypatch.setattr("apps.worker.ingestion_core.parse_document_from_oss", fake_parse_ok)
+    monkeypatch.setattr("apps.worker.ingestion_core.index_chunks_to_qdrant", _noop_index)
+
+    w = _worker(m)
+    outcome = await w.process_job({"id": "j1", "version_id": "v1", "attempts": 1})
+    assert outcome == "CANCELLED"
+    assert w._qdrant.deleted_versions == ["v1"], "孤儿点必须清掉"
 
 
-# ---------- 3. claim候选: PENDING到期 + 过期租约可接管 ----------
+# ---------- 3. claim: SKIP LOCKED事务 + 按主键取回精确行 ----------
 
 
-def test_claim_query_includes_expired_leases():
-    """崩溃恢复: claim候选必须含RUNNING但租约过期的任务(新worker接管)."""
+def test_claim_query_skip_locked_and_returns_claimed_row():
+    """FIX-03: 认领=事务内FOR UPDATE SKIP LOCKED取id→按id更新→按主键取回; NULL租约视为过期."""
     from src.storage.repositories import IndexingJobRepository
 
-    m = FakeWMySQL(fetchrows=[{"id": "j1", "version_id": "v1", "attempts": 1}])
+    m = FakeWMySQL(fetchrows=[{"id": "j1"},                       # 候选行(FOR UPDATE SKIP LOCKED)
+                              {"id": "j1", "version_id": "v1", "attempts": 1}])  # 按PK取回
     job = asyncio.run(IndexingJobRepository(m).claim_next("worker-x", 600))
-    assert job is not None and job["version_id"] == "v1"
+    assert job is not None and job["id"] == "j1" and job["version_id"] == "v1"
+    candidate_sql = next(s for s in m.fetchrow_sqls if "SKIP LOCKED" in s)
+    assert "FOR UPDATE SKIP LOCKED" in candidate_sql, "认领必须行锁跳锁等待(真互斥)"
+    assert "lease_expires_at IS NULL OR lease_expires_at < NOW()" in candidate_sql, \
+        "NULL租约必须视为过期(迁移002回收之外的第二道保险)"
     claim_sql = next(s for s in m.executes if "UPDATE indexing_jobs" in s)
-    assert "status='PENDING'" in claim_sql
-    assert "status='RUNNING'" in claim_sql and "lease_expires_at < NOW()" in claim_sql, \
-        "过期租约必须可被重新认领(崩溃恢复)"
-    assert "attempts=attempts+1" in claim_sql
-    assert any("WHERE worker_id=%s AND status='RUNNING'" in s for s in m.fetchrow_sqls), \
-        "认领后按worker_id取回任务行"
-    # 无可认领任务: claim UPDATE 0行 → 不再取行
-    m2 = FakeWMySQL()
-    m2.on("WHERE id = (SELECT id FROM", 0)
+    assert "attempts=attempts+1" in claim_sql and "WHERE id=%s" in claim_sql, "按精确id更新"
+    assert any("SELECT * FROM indexing_jobs WHERE id=%s" in s for s in m.fetchrow_sqls), \
+        "按主键取回被认领的精确任务(不再按worker_id猜行)"
+    assert m.commits == 1 and m.rollbacks == 0
+    # 无可认领任务: 候选SELECT空 → rollback空事务 → None
+    m2 = FakeWMySQL(fetchrows=[None])
     assert asyncio.run(IndexingJobRepository(m2).claim_next("worker-x", 600)) is None
+    assert m2.rollbacks == 1
+
+
+def test_try_mark_cancelled_ownership_gate():
+    """取消所有权: 归属判定通过→置CANCELLED返回True; 已终态→False且无UPDATE."""
+    from src.storage.repositories import IndexingJobRepository
+
+    m = FakeWMySQL(fetchrows=[_owned_row()])
+    assert asyncio.run(IndexingJobRepository(m).try_mark_cancelled("j1", "w1")) is True
+    assert any("status='CANCELLED'" in s for s in m.executes)
+    m2 = FakeWMySQL(fetchrows=[{"status": "SUCCESS", "worker_id": None,
+                                "lease_expires_at": None, "db_now": None}])
+    assert asyncio.run(IndexingJobRepository(m2).try_mark_cancelled("j1", "w1")) is False
+    assert not any("status='CANCELLED'" in s for s in m2.executes), "已终态不得再改/清理"
+
+
+def test_heartbeat_ownership_via_select_for_update():
+    """FIX-03: 续租=事务内显式归属判定(同秒重租rowcount不再误判); False=已归他人."""
+    from src.storage.repositories import IndexingJobRepository
+
+    m = FakeWMySQL(fetchrows=[{"id": "j1"}])
+    assert asyncio.run(IndexingJobRepository(m).heartbeat("j1", "w1", 600)) is True
+    hb_sql = next(s for s in m.fetchrow_sqls if "FOR UPDATE" in s)
+    assert "worker_id=%s" in hb_sql and "lease_expires_at > NOW()" in hb_sql
+    m2 = FakeWMySQL(fetchrows=[None])
+    assert asyncio.run(IndexingJobRepository(m2).heartbeat("j1", "w1", 600)) is False
 
 
 # ---------- 4. 手动重试入口 ----------

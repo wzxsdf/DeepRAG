@@ -12,87 +12,18 @@ CI: integration-smoke job的mysql service(root/root, 3306)。每用例随机独�
 
 import asyncio
 import os
-import uuid
 
-import aiomysql
 import pytest
 
 pytestmark = pytest.mark.skipif(
     os.getenv("DEEPRAG_IT") != "1",
     reason="迁移验收需要真实MySQL 8.0(DEEPRAG_IT=1; 见文件头docker命令)")
 
-_MYSQL_HOST = os.getenv("MYSQL_HOST", "127.0.0.1")
-_MYSQL_PORT = int(os.getenv("MYSQL_PORT", "13306"))
-_ROOT_USER = os.getenv("MYSQL_IT_ROOT_USER", "root")
-_ROOT_PASSWORD = os.getenv("MYSQL_IT_ROOT_PASSWORD", "root")
 
-
-async def _root_connect(db: str | None = None):
-    return await aiomysql.connect(host=_MYSQL_HOST, port=_MYSQL_PORT, user=_ROOT_USER,
-                                  password=_ROOT_PASSWORD, db=db, autocommit=True)
-
-
-async def _downgrade_to_040(store):
-    """构造0.4.0存量结构: 先按当前schema建全量, 再剥离三个迁移产物并清空迁移记录 —
-    与真实升级路径同构(基础表已在, 缺upload_tickets/租约列/metadata, schema_migrations为空)."""
-    from src.cli.db import init_db
-    out = await init_db(store)
-    assert not out["failed"], f"基础schema初始化失败: {out['failed']}"
-    await store.execute("DROP TABLE IF EXISTS upload_tickets")
-    await store.execute(
-        "ALTER TABLE indexing_jobs "
-        "DROP COLUMN attempts, DROP COLUMN worker_id, "
-        "DROP COLUMN lease_expires_at, DROP COLUMN next_run_at")
-    await store.execute("ALTER TABLE conversation_messages DROP COLUMN metadata")
-    await store.execute("DELETE FROM schema_migrations")
-
-
-@pytest.fixture
-def mig_db(it_loop):
-    """随机独立库工厂(建库→返回已连接MySQLStore→结束全部DROP): 迁移用例互不污染共享库."""
-    stores: list = []
-    dbs: list[str] = []
-
-    async def _create(old_schema: bool = False):
-        from src.storage.mysql import MySQLStore
-        name = f"deeprag_mig_{uuid.uuid4().hex[:10]}"
-        conn = await _root_connect()
-        try:
-            async with conn.cursor() as cur:
-                await cur.execute(f"CREATE DATABASE {name} CHARACTER SET utf8mb4")
-        finally:
-            conn.close()
-        dbs.append(name)
-        store = MySQLStore(host=_MYSQL_HOST, port=_MYSQL_PORT, db=name,
-                           user=_ROOT_USER, password=_ROOT_PASSWORD)
-        await store.connect()
-        stores.append(store)
-        if old_schema:
-            await _downgrade_to_040(store)
-        return store
-
-    yield _create
-
-    async def _cleanup():
-        for s in stores:
-            try:
-                await s.close()
-            except Exception:
-                pass
-        conn = await _root_connect()
-        try:
-            async with conn.cursor() as cur:
-                for name in dbs:
-                    await cur.execute(f"DROP DATABASE IF EXISTS {name}")
-        finally:
-            conn.close()
-    it_loop.run_until_complete(_cleanup())
-
-
-def test_fresh_db_init_db_records_all_migrations(it_loop_run, mig_db):
+def test_fresh_db_init_db_records_all_migrations(it_loop_run, it_fresh_db, it_root_connect, it_downgrade_040, it_mysql_env):
     """①空库 init_db: 三条迁移全部应用并记录; 三个迁移产物结构可查."""
     run = it_loop_run
-    store = run(mig_db(old_schema=False))
+    store = run(it_fresh_db())
     from src.cli.db import init_db
     out = run(init_db(store))
     assert out["failed"] == [], f"init_db不得有失败语句: {out['failed']}"
@@ -106,10 +37,10 @@ def test_fresh_db_init_db_records_all_migrations(it_loop_run, mig_db):
     assert "metadata" in msg_cols, "迁移003 metadata列必须存在"
 
 
-def test_repeated_init_idempotent(it_loop_run, mig_db):
+def test_repeated_init_idempotent(it_loop_run, it_fresh_db, it_root_connect, it_downgrade_040, it_mysql_env):
     """②重复init幂等: 迁移不重跑, 版本各记录一次."""
     run = it_loop_run
-    store = run(mig_db(old_schema=False))
+    store = run(it_fresh_db())
     from src.cli.db import init_db
     first = run(init_db(store))
     assert first["migrated"] == ["001", "002", "003"]
@@ -120,10 +51,11 @@ def test_repeated_init_idempotent(it_loop_run, mig_db):
     assert all(r["c"] == 1 for r in rows), "每个版本只能记录一次"
 
 
-def test_old_schema_upgrade_preserves_data_and_recovers_stuck_jobs(it_loop_run, mig_db):
+def test_old_schema_upgrade_preserves_data_and_recovers_stuck_jobs(it_loop_run, it_fresh_db, it_root_connect, it_downgrade_040, it_mysql_env):
     """③0.4.0存量库升级: 三迁移应用, 老数据不丢, 迁移前崩溃遗留的RUNNING无租约任务回收为PENDING."""
     run = it_loop_run
-    store = run(mig_db(old_schema=True))
+    store = run(it_fresh_db())
+    run(it_downgrade_040(store))
     # 存量数据: init_db已灌默认租户(default), 这里补kb→doc→version→遗留RUNNING(无租约)job→chunk
     run(store.execute(
         "INSERT INTO knowledge_bases (id, tenant_id, name) VALUES ('kb-1', 'default', '旧库')"))
@@ -157,14 +89,15 @@ def test_old_schema_upgrade_preserves_data_and_recovers_stuck_jobs(it_loop_run, 
     assert pending is not None and pending["id"] == "job-1"
 
 
-def test_concurrent_migrations_serialize_and_record_once(it_loop_run, mig_db):
+def test_concurrent_migrations_serialize_and_record_once(it_loop_run, it_fresh_db, it_root_connect, it_downgrade_040, it_mysql_env):
     """④两独立池并发迁移: 一个持锁另一个等待; 全部迁移成功且各版本仅记录一次."""
     run = it_loop_run
-    store_a = run(mig_db(old_schema=False))  # 随机空库
+    store_a = run(it_fresh_db())  # 随机空库
     from src.storage.migrations import apply_pending_migrations
     from src.storage.mysql import MySQLStore
-    store_b = MySQLStore(host=_MYSQL_HOST, port=_MYSQL_PORT, db=store_a.db,
-                         user=_ROOT_USER, password=_ROOT_PASSWORD)
+    host, port, root_user, root_password = it_mysql_env
+    store_b = MySQLStore(host=host, port=port, db=store_a.db,
+                         user=root_user, password=root_password)
     run(store_b.connect())
 
     async def _both():
@@ -181,18 +114,18 @@ def test_concurrent_migrations_serialize_and_record_once(it_loop_run, mig_db):
     assert all(r["c"] == 1 for r in rows), "并发迁移每个版本只能记录一次"
 
 
-def test_lock_held_elsewhere_times_out_fail_fast(it_loop_run, mig_db):
+def test_lock_held_elsewhere_times_out_fail_fast(it_loop_run, it_fresh_db, it_root_connect, it_downgrade_040, it_mysql_env):
     """⑤锁被外部持有时: 等待到超时抛MigrationLockError(fail-fast), 不再'跳过后带旧schema服务';
     超时路径不得把锁留在池连接上 — 外部释放后另一连接立即可获锁."""
     run = it_loop_run
-    store = run(mig_db(old_schema=False))
+    store = run(it_fresh_db())
     from src.cli.db import init_db
     run(init_db(store))  # 结构与迁移记录齐备: 只验证锁行为
 
     from src.storage.migrations import LOCK_NAME, MigrationLockError, apply_pending_migrations
 
     async def _scenario():
-        holder = await _root_connect()
+        holder = await it_root_connect()
         try:
             async with holder.cursor() as cur:
                 await cur.execute("SELECT GET_LOCK(%s, 0)", (LOCK_NAME,))
@@ -204,7 +137,7 @@ def test_lock_held_elsewhere_times_out_fail_fast(it_loop_run, mig_db):
                 await cur.execute("DO RELEASE_LOCK(%s)", (LOCK_NAME,))
         finally:
             holder.close()
-        probe = await _root_connect()
+        probe = await it_root_connect()
         try:
             async with probe.cursor() as cur:
                 await cur.execute("SELECT GET_LOCK(%s, 0)", (LOCK_NAME,))
@@ -217,10 +150,10 @@ def test_lock_held_elsewhere_times_out_fail_fast(it_loop_run, mig_db):
     assert run(_scenario()) == 1, "超时返回后锁必须可被其他连接立即获取"
 
 
-def test_migration_failure_releases_lock_and_record_absent(it_loop_run, mig_db):
+def test_migration_failure_releases_lock_and_record_absent(it_loop_run, it_fresh_db, it_root_connect, it_downgrade_040, it_mysql_env):
     """⑥迁移中途异常: 异常如实抛出; 命名锁已释放(新连接立即可获); 失败迁移不写版本记录(可安全重跑)."""
     run = it_loop_run
-    store = run(mig_db(old_schema=False))
+    store = run(it_fresh_db())
     import src.storage.migrations as mig_mod
 
     async def _boom(_conn):
@@ -233,7 +166,7 @@ def test_migration_failure_releases_lock_and_record_absent(it_loop_run, mig_db):
             run(mig_mod.apply_pending_migrations(store))
 
         async def _probe():
-            conn = await _root_connect()
+            conn = await it_root_connect()
             try:
                 async with conn.cursor() as cur:
                     await cur.execute("SELECT GET_LOCK(%s, 0)", (mig_mod.LOCK_NAME,))

@@ -1,13 +1,20 @@
-# ponytail: 独立入库worker(WP-03, 20261223) — indexing_jobs为任务真相源, 本进程轮询认领执行.
+# ponytail: 独立入库worker(WP-03, 20261223; FIX-03按真实MySQL验收重写fencing) —
+# indexing_jobs为任务真相源, 本进程轮询认领执行.
 # 与API进程解耦: API confirm只落PENDING任务, 不再依赖进程内BackgroundTasks作为唯一执行者.
 # 调度语义: at-least-once + 幂等执行(不声称exactly-once):
-#   - 原子认领(等价单条UPDATE): PENDING到期 或 RUNNING租约过期的任务, 多worker并发只有一个赢
+#   - 原子认领: 事务内 SELECT...FOR UPDATE SKIP LOCKED 取精确id再按主键更新/取回
+#     (旧实现派生表UPDATE缺参数, 真实MySQL TypeError永远认领不到; 返回按worker_id猜行有歧义)
 #   - 租约+heartbeat: 认领即记worker_id/lease_expires_at, 处理期间定时续租; 进程被杀后租约过期
-#     → 任务重新可认领(崩溃恢复); 关键阶段前 fencing 校验租约仍在, 丢了立即中止(防双写)
-#   - 幂等: deterministic_id(version,kind,seq) + 写前清理本version旧数据 — 重放不产生重复chunks
-#   - 原子发布: version INDEXED + active指针切换 + job SUCCESS 单事务; 文档被删则取消且清点(不复活数据)
+#     → 任务重新可认领(崩溃恢复); 关键阶段前 fencing 校验租约仍在, 心跳丢失置共享标志
+#     → 写chunk循环批次间也检查(不止阶段边界), 丢了立即中止(防双写)
+#   - fencing判据用事务内显式SELECT...FOR UPDATE(行存在+归属+RUNNING+租约>DB NOW()),
+#     不用UPDATE rowcount推断 — 未开FOUND_ROWS时无变化更新也是0, 曾把[0,0,1]误判成文档已删
+#     而把SUCCESS版本的chunks删光(验收在真实MySQL复现的数据丢失)
+#   - 幂等: deterministic_id(version,kind,seq) + 写前清理本version数据 — 重放不产生重复chunks
+#   - 原子发布: 先证明发布权再写 version INDEXED + active指针 + job SUCCESS 单事务(幂等收敛);
+#     非所有者→LEASE_LOST回滚绝不清点; 文档被删→取消且清点(仅当前owner, 不复活数据)
 #   - 重试: 暂时失败→指数退避回PENDING; 超过job_max_attempts→version/job终态FAILED(可读error),
-#     owner可经 POST /documents/{id}/retry 或 deeprag重置后重新入队
+#     全部fenced到本worker仍拥有任务 — 0行即已被接管, 不再无条件改version干扰新owner
 
 import asyncio
 import os
@@ -15,9 +22,9 @@ import socket
 import uuid
 from typing import Any
 
+from apps.worker.errors import LeaseLostError
 
-class LeaseLostError(Exception):
-    """租约已被其他worker接管(心跳续租0行) — 当前处理必须立即中止."""
+_HEARTBEAT_MAX_CONSECUTIVE_ERRORS = 3  # 连续续租异常达阈值 → 视同租约丢失(宁可中止重做, 不可盲写)
 
 
 class IngestionWorker:
@@ -31,10 +38,12 @@ class IngestionWorker:
         self.worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
 
     async def _db(self):
+        """FIX-03: 先connect成功再赋值 — 旧实现先赋值后connect, connect抛错后pool=None永不重连."""
         if self._mysql is None:
             from src.storage.mysql import MySQLStore
-            self._mysql = MySQLStore(cfg=self.settings.mysql_cfg)
-            await self._mysql.connect()
+            store = MySQLStore(cfg=self.settings.mysql_cfg)
+            await store.connect()  # 失败抛错, self._mysql保持None → 下一轮重新连接
+            self._mysql = store
         return self._mysql
 
     async def claim_next(self) -> dict | None:
@@ -64,10 +73,13 @@ class IngestionWorker:
         return dict(r) if r else None
 
     async def _cancel_job(self, job_id: str, version_id: str, reason: str) -> str:
-        """文档被删/丢失: 任务终态取消 + 清掉本version可能已写的半截数据(迟到的worker不复活数据)."""
+        """文档被删/丢失: FIX-03 — 先原子取得取消所有权(try_mark_cancelled: 仅当任务仍归属本worker
+        且RUNNING有租约), 真正改了任务状态才清点; 已SUCCESS/被接管/租约过期→绝不动数据
+        (旧实现mark_failed可能0行仍无条件删Qdrant/chunks, 曾删光SUCCESS版本数据)."""
         from src.storage.repositories import ChunkRepository, IndexingJobRepository
         mysql = await self._db()
-        await IndexingJobRepository(mysql).mark_failed(job_id, self.worker_id, reason)
+        if not await IndexingJobRepository(mysql).try_mark_cancelled(job_id, self.worker_id):
+            return "LEASE_LOST"  # 状态已终态或被别人接管: 不写入不复活不清理
         qdrant = await self._qdrant_client()
         await qdrant.delete_by_version(version_id)
         await ChunkRepository(mysql).delete_by_version(version_id)
@@ -85,11 +97,14 @@ class IngestionWorker:
             self._oss = build_object_store(self.settings)
         return self._oss
 
-    async def _heartbeat_loop(self, job_id: str, stop: asyncio.Event):
-        """处理期间定时续租; 续租0行只置标志(精确中止由阶段间_ensure_lease执行)."""
+    async def _heartbeat_loop(self, job_id: str, stop: asyncio.Event, lease_lost: asyncio.Event):
+        """处理期间定时续租. FIX-03: 续租False(已被接管/过期)立即置lease_lost并退出 —
+        主处理在阶段边界与写循环批次间轮询该标志尽快中止; 连续异常达阈值同样置位
+        (连接故障时宁可中止由新owner重做, 不可盲写覆盖)."""
         from src.storage.repositories import IndexingJobRepository
         mysql = await self._db()
         repo = IndexingJobRepository(mysql)
+        consecutive_errors = 0
         while not stop.is_set():
             try:
                 await asyncio.wait_for(stop.wait(), timeout=self.settings.worker_heartbeat_seconds)
@@ -98,13 +113,26 @@ class IngestionWorker:
             if stop.is_set():
                 return
             try:
-                await repo.heartbeat(job_id, self.worker_id, self.settings.worker_lease_seconds)
+                renewed = await repo.heartbeat(job_id, self.worker_id, self.settings.worker_lease_seconds)
+                consecutive_errors = 0
+                if not renewed:
+                    lease_lost.set()  # 0行归属判定=任务已归他人: 主处理尽快中止, 不再写任何数据
+                    return
             except Exception:
-                pass  # 单次续租失败不致命(租约仍有余量); 连续失败由阶段间fencing兜底
+                consecutive_errors += 1
+                if consecutive_errors >= _HEARTBEAT_MAX_CONSECUTIVE_ERRORS:
+                    lease_lost.set()
+                    return
+
+    @staticmethod
+    def _check_fence(lease_lost: asyncio.Event, job_id: str) -> None:
+        """FIX-03: 心跳丢失标志的即时中止点(阶段边界之外补充; 写循环批次间由should_abort回调轮询)."""
+        if lease_lost.is_set():
+            raise LeaseLostError(f"job={job_id} 心跳续租失败(租约已被接管/连续异常), 中止本次处理")
 
     async def process_job(self, job: dict) -> str:
-        """执行单个任务: 解析→索引→原子发布. 返回SUCCESS/RETRY_SCHEDULED/FAILED/CANCELLED.
-        异常按attempts分流: 未超限→退避重试(PENDING+next_run_at); 超限→终态FAILED."""
+        """执行单个任务: 解析→索引→fenced原子发布. 返回SUCCESS/RETRY_SCHEDULED/FAILED/CANCELLED/
+        LEASE_LOST(已被接管, 未写任何数据). 异常按attempts分流: 未超限→退避重试; 超限→fenced终态FAILED."""
         from apps.worker.ingestion_core import index_chunks_to_qdrant, parse_document_from_oss
         from src.storage.repositories import (
             DocumentVersionRepository,
@@ -120,13 +148,15 @@ class IngestionWorker:
 
         ctx = await self._load_context(version_id)
         if not ctx:
-            await jobs.mark_failed(job_id, self.worker_id, "关联的文档版本已不存在(可能已被清理)")
-            return "FAILED"
+            # fenced: 0行=已被接管 → 不得置终态(新owner可能正在处理)
+            marked = await jobs.mark_failed(job_id, self.worker_id, "关联的文档版本已不存在(可能已被清理)")
+            return "FAILED" if marked else "LEASE_LOST"
         if ctx.get("deleted_at"):
             return await self._cancel_job(job_id, version_id, "文档已删除, 任务取消")
 
         stop = asyncio.Event()
-        hb = asyncio.create_task(self._heartbeat_loop(job_id, stop))
+        lease_lost = asyncio.Event()
+        hb = asyncio.create_task(self._heartbeat_loop(job_id, stop, lease_lost))
         try:
             await self._ensure_lease(job_id)
             await versions.update_status(version_id, "PARSING")
@@ -134,6 +164,7 @@ class IngestionWorker:
             oss = await self._oss_client()
             parsed = await parse_document_from_oss(version_id, ctx["oss_key"], oss_store=oss)
 
+            self._check_fence(lease_lost, job_id)  # FIX-03: 心跳标志即时中止
             await self._ensure_lease(job_id)
             if (await self._load_context(version_id) or {}).get("deleted_at"):
                 return await self._cancel_job(job_id, version_id, "文档已删除, 任务取消")
@@ -142,25 +173,25 @@ class IngestionWorker:
             await index_chunks_to_qdrant(
                 version_id, parsed["parsed_key"], kb_id=ctx.get("kb_id") or "default",
                 document_id=ctx.get("document_id") or "", tenant_id=ctx.get("tenant_id") or "default",
-                oss_store=oss, qdrant=await self._qdrant_client(), mysql=mysql, settings=s)
+                oss_store=oss, qdrant=await self._qdrant_client(), mysql=mysql, settings=s,
+                should_abort=lease_lost.is_set)  # FIX-03: 写循环批次间fencing检查
 
+            self._check_fence(lease_lost, job_id)
             await self._ensure_lease(job_id)
             # 发布前终检: 文档被删→取消并清点(不复活数据)
             latest = await self._load_context(version_id)
             if not latest or latest.get("deleted_at"):
                 return await self._cancel_job(job_id, version_id, "文档已删除, 任务取消")
-            # WP-03原子发布(单事务): version INDEXED + active指针 + job SUCCESS(清租约)
-            rowcounts = await self._publish_success(job_id, version_id, latest["document_id"])
-            if rowcounts[1] == 1 and rowcounts[2] == 1:
+            # FIX-03 fenced原子发布: 事务内显式证明发布权再写; 返回SUCCESS/LEASE_LOST/DOC_DELETED
+            outcome = await self._publish_success(job_id, version_id, latest["document_id"])
+            if outcome == "DOC_DELETED":
+                # 发布竞态窗口内文档被删且仍持有效租约 → 走所有权保护的取消+清点
+                return await self._cancel_job(job_id, version_id, "发布冲突(文档已删除), 任务取消")
+            if outcome == "SUCCESS":
                 from src.cache import get_hybrid_cache
                 await get_hybrid_cache().invalidate_scope(ctx.get("tenant_id") or "default")
                 return "SUCCESS"
-            if rowcounts[1] == 1 and rowcounts[2] == 0:
-                # SUCCESS守卫0行=租约已被接管(指针却是我们切的) — 新owner会重放收敛(deterministic id),
-                # 此处绝不能再动数据(删点会清掉新owner刚写的)
-                return "LEASE_LOST"
-            # 指针切换0行=文档在事务前被删(竞态) → 清掉本attempt孤儿点
-            return await self._cancel_job(job_id, version_id, "发布冲突(文档已删除), 任务取消")
+            return "LEASE_LOST"  # 发布权校验失败: 事务已回滚, 不得动任何数据
         except LeaseLostError:
             return "LEASE_LOST"  # 新owner已接管, 不再改状态
         except asyncio.CancelledError:
@@ -168,35 +199,76 @@ class IngestionWorker:
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
             if attempts >= s.job_max_attempts:
-                # 终态: job FAILED + version FAILED(单事务, 可读error供前端/重试入口展示)
-                await mysql.execute_transaction([
-                    ("UPDATE indexing_jobs SET status='FAILED', stage='FAILED', error_msg=%s, "
-                     "worker_id=NULL, lease_expires_at=NULL, next_run_at=NULL "
-                     "WHERE id=%s AND worker_id=%s AND status='RUNNING'",
-                     (error[:2000], job_id, self.worker_id)),
-                    ("UPDATE document_versions SET status='FAILED' WHERE id=%s", (version_id,)),
-                ])
-                return "FAILED"
+                # fenced终态: 仅当仍拥有任务才写job FAILED+version FAILED; 0行=被接管→LEASE_LOST
+                return "FAILED" if await self._finalize_failed(job_id, version_id, error) else "LEASE_LOST"
             delay = min(s.job_backoff_base_seconds * (2 ** (attempts - 1)), 3600)
-            await jobs.schedule_retry(job_id, self.worker_id, error, delay)
+            # fenced退避: guard 0行=已被接管 → 绝不再无条件改version(旧实现会干扰新owner)
+            if not await jobs.schedule_retry(job_id, self.worker_id, error, delay):
+                return "LEASE_LOST"
             await versions.update_status(version_id, "PENDING")
             return "RETRY_SCHEDULED"
         finally:
             stop.set()
             hb.cancel()
 
-    async def _publish_success(self, job_id: str, version_id: str, document_id: str) -> list[int]:
-        """单事务发布: 只允许INDEXED版本切换active指针(语义与set_active_version一致); 返回各语句rowcount."""
+    async def _publish_success(self, job_id: str, version_id: str, document_id: str) -> str:
+        """FIX-03 fenced原子发布: 单事务内先SELECT...FOR UPDATE证明发布权(job行存在+归属本worker
+        +RUNNING+租约>DB NOW()), 再写 version INDEXED + active指针 + job SUCCESS 并提交.
+        幂等收敛: 有有效租约的当前所有者重复发布同样收敛为SUCCESS(不再依赖rowcount,
+        '已是INDEXED/指针已指向'的无变化更新不会误判); 非所有者/租约过期→rollback返回LEASE_LOST,
+        绝不清点; 文档已删→rollback返回DOC_DELETED(取消走所有权保护的_cancel_job)."""
+        from src.storage.repositories import _owns_job_row
         mysql = await self._db()
-        return await mysql.execute_transaction([
-            ("UPDATE document_versions SET status='INDEXED' WHERE id=%s", (version_id,)),
-            ("UPDATE documents d JOIN document_versions v ON v.document_id=d.id "
-             "SET d.active_version_id=%s WHERE d.id=%s AND v.id=%s AND v.status IN ('INDEXED','READY') "
-             "AND d.deleted_at IS NULL", (version_id, document_id, version_id)),
-            ("UPDATE indexing_jobs SET status='SUCCESS', stage='READY', error_msg=NULL, "
-             "worker_id=NULL, lease_expires_at=NULL, next_run_at=NULL "
-             "WHERE id=%s AND worker_id=%s AND status='RUNNING'", (job_id, self.worker_id)),
-        ])
+        async with mysql.dedicated_conn() as conn:
+            await conn.begin()
+            try:
+                job = await conn.fetchrow(
+                    "SELECT status, worker_id, lease_expires_at, NOW() AS db_now "
+                    "FROM indexing_jobs WHERE id=%s FOR UPDATE", job_id)
+                if not _owns_job_row(job, self.worker_id):
+                    await conn.rollback()
+                    return "LEASE_LOST"
+                doc = await conn.fetchrow(
+                    "SELECT deleted_at FROM documents WHERE id=%s FOR UPDATE", document_id)
+                if not doc or doc["deleted_at"] is not None:
+                    await conn.rollback()
+                    return "DOC_DELETED"
+                await conn.execute("UPDATE document_versions SET status='INDEXED' WHERE id=%s", version_id)
+                await conn.execute("UPDATE documents SET active_version_id=%s WHERE id=%s",
+                                   version_id, document_id)
+                await conn.execute(
+                    "UPDATE indexing_jobs SET status='SUCCESS', stage='READY', error_msg=NULL, "
+                    "worker_id=NULL, lease_expires_at=NULL, next_run_at=NULL WHERE id=%s", job_id)
+                await conn.commit()
+                return "SUCCESS"
+            except Exception:
+                await conn.rollback()
+                raise
+
+    async def _finalize_failed(self, job_id: str, version_id: str, error: str) -> bool:
+        """FIX-03 fenced终态: 事务内先证明所有权才写job FAILED+version FAILED(可读error供前端/重试入口).
+        False=已被接管(新owner可能已成功发布) → 不改任何数据, 避免旧owner把新owner的version改FAILED."""
+        from src.storage.repositories import _owns_job_row
+        mysql = await self._db()
+        async with mysql.dedicated_conn() as conn:
+            await conn.begin()
+            try:
+                job = await conn.fetchrow(
+                    "SELECT status, worker_id, lease_expires_at, NOW() AS db_now "
+                    "FROM indexing_jobs WHERE id=%s FOR UPDATE", job_id)
+                if not _owns_job_row(job, self.worker_id):
+                    await conn.rollback()
+                    return False
+                await conn.execute(
+                    "UPDATE indexing_jobs SET status='FAILED', stage='FAILED', error_msg=%s, "
+                    "worker_id=NULL, lease_expires_at=NULL, next_run_at=NULL WHERE id=%s",
+                    error[:2000], job_id)
+                await conn.execute("UPDATE document_versions SET status='FAILED' WHERE id=%s", version_id)
+                await conn.commit()
+                return True
+            except Exception:
+                await conn.rollback()
+                raise
 
     async def run_once(self) -> bool:
         """认领并处理一条任务. False=本轮无可执行任务(调用方按poll间隔休眠)."""

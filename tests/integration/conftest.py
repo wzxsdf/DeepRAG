@@ -66,8 +66,10 @@ def it_collection(it_settings, it_loop, it_mysql):
 @pytest.fixture
 def fake_embed(monkeypatch):
     """embedding桩: 确定性1024维向量(与QDRANT vector_size默认一致), 词hash位置命中 —
-    断言检索命中的是词匹配而非真实语义模型."""
-    def _embed(texts):
+    断言检索命中的是词匹配而非真实语义模型.
+    FIX-08A: 签名对齐embed_chunks真实调用(await get_embeddings_siliconflow(texts, settings) —
+    async双参; 旧桩sync单参在真实流程上必TypeError)."""
+    def _make_vectors(texts):
         out = []
         for t in texts:
             v = [0.0] * 1024
@@ -76,12 +78,103 @@ def fake_embed(monkeypatch):
             out.append(v)
         return out
 
+    async def _embed(texts, settings=None):
+        return _make_vectors(texts)
+
     from apps.worker import ingestion_core
     monkeypatch.setattr(ingestion_core, "get_embeddings_siliconflow", _embed)
     # 检索侧同桩(embed_query是async — HybridRetriever await它)
     import src.retrieval.hybrid as hybrid
 
     async def _embed_query(q):
-        return _embed([q])[0]
+        return _make_vectors([q])[0]
     monkeypatch.setattr(hybrid, "embed_query", _embed_query)
-    return _embed
+    return _make_vectors
+
+
+# ---------- FIX-02/03: 真实MySQL隔离库fixtures(迁移/worker fencing验收用, 全部直连不用fake) ----------
+
+MYSQL_IT_HOST = os.getenv("MYSQL_HOST", "127.0.0.1")
+MYSQL_IT_PORT = int(os.getenv("MYSQL_PORT", "13306"))
+MYSQL_IT_ROOT_USER = os.getenv("MYSQL_IT_ROOT_USER", "root")
+MYSQL_IT_ROOT_PASSWORD = os.getenv("MYSQL_IT_ROOT_PASSWORD", "root")
+
+
+async def _it_root_connect(db: str | None = None):
+    import aiomysql
+    return await aiomysql.connect(host=MYSQL_IT_HOST, port=MYSQL_IT_PORT, user=MYSQL_IT_ROOT_USER,
+                                  password=MYSQL_IT_ROOT_PASSWORD, db=db, autocommit=True)
+
+
+async def downgrade_to_040(store):
+    """构造0.4.0存量结构: 按当前schema建全量后剥离三个迁移产物并清空迁移记录 —
+    与真实升级路径同构(基础表已在, 缺upload_tickets/租约列/metadata, schema_migrations为空)."""
+    from src.cli.db import init_db
+    out = await init_db(store)
+    assert not out["failed"], f"基础schema初始化失败: {out['failed']}"
+    await store.execute("DROP TABLE IF EXISTS upload_tickets")
+    await store.execute(
+        "ALTER TABLE indexing_jobs "
+        "DROP COLUMN attempts, DROP COLUMN worker_id, "
+        "DROP COLUMN lease_expires_at, DROP COLUMN next_run_at")
+    await store.execute("ALTER TABLE conversation_messages DROP COLUMN metadata")
+    await store.execute("DELETE FROM schema_migrations")
+
+
+@pytest.fixture
+def it_root_connect():
+    """root直连工厂(供测试自建持锁/探针连接): async (db=None) -> aiomysql.Connection."""
+    return _it_root_connect
+
+
+@pytest.fixture
+def it_downgrade_040():
+    """0.4.0旧结构降级helper: async (store) -> None(剥离迁移产物+清迁移记录)."""
+    return downgrade_to_040
+
+
+@pytest.fixture
+def it_mysql_env():
+    """(host, port, root_user, root_password) — 供测试对同一随机库自建第二条池连接."""
+    return MYSQL_IT_HOST, MYSQL_IT_PORT, MYSQL_IT_ROOT_USER, MYSQL_IT_ROOT_PASSWORD
+
+
+@pytest.fixture
+def it_fresh_db(it_loop):
+    """随机独立库工厂(建库→返回未初始化MySQLStore→结束全部DROP):
+    迁移测试自己控制结构(空库/旧schema), worker fencing测试init_db后用 — 用例互不污染共享库."""
+    stores: list = []
+    dbs: list[str] = []
+
+    async def _create():
+        from src.storage.mysql import MySQLStore
+        name = f"deeprag_it_{uuid.uuid4().hex[:10]}"
+        conn = await _it_root_connect()
+        try:
+            async with conn.cursor() as cur:
+                await cur.execute(f"CREATE DATABASE {name} CHARACTER SET utf8mb4")
+        finally:
+            conn.close()
+        dbs.append(name)
+        store = MySQLStore(host=MYSQL_IT_HOST, port=MYSQL_IT_PORT, db=name,
+                           user=MYSQL_IT_ROOT_USER, password=MYSQL_IT_ROOT_PASSWORD)
+        await store.connect()
+        stores.append(store)
+        return store
+
+    yield _create
+
+    async def _cleanup():
+        for s in stores:
+            try:
+                await s.close()
+            except Exception:
+                pass
+        conn = await _it_root_connect()
+        try:
+            async with conn.cursor() as cur:
+                for name in dbs:
+                    await cur.execute(f"DROP DATABASE IF EXISTS {name}")
+        finally:
+            conn.close()
+    it_loop.run_until_complete(_cleanup())
