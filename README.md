@@ -206,7 +206,7 @@ curl -X POST http://localhost:8000/api/v1/query \
 **宿主机开发模式**——`docker compose up -d` 起依赖、API 跑在本机：
 
 ```bash
-uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.0"   # 免 clone（需先发布 v1.0.0 tag）
+uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.1"   # 免 clone
 # 或在仓库目录: pip install -e ".[mcp]"
 ```
 
@@ -359,7 +359,7 @@ DeepRAG/
 ## 📚 文档
 
 - [docs/trials/baseline.md](docs/trials/baseline.md) — **golden 基线**（mean±std + 治疗组注记）
-- [docs/V1_RELEASE_ACCEPTANCE.md](docs/V1_RELEASE_ACCEPTANCE.md) — **1.0 验收记录**（实测范围、已知限制与 1.0.1 待修项）
+- [docs/V1_RELEASE_ACCEPTANCE.md](docs/V1_RELEASE_ACCEPTANCE.md) — **1.0 验收记录**（实测范围、已知限制；其中重复消息缺陷已在 1.0.1 修复）
 - [DESIGN.md](DESIGN.md) — 完整技术方案
 - [docs/RESUME_MATERIAL.md](docs/RESUME_MATERIAL.md) — 架构图 + 量化 bullet + 消融数据
 - [docs/W1](docs/W1_VERIFICATION.md) / [W2](docs/W2_VERIFICATION.md) / [W3](docs/W3_VERIFICATION.md)_VERIFICATION.md — 三阶段验收报告

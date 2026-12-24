@@ -4,6 +4,7 @@
 刷新后全丢(历史没有引用卡片/来源徽章); 前端sources恒[]."""
 
 import json
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -27,6 +28,44 @@ class FakeConvMySQL:
 
     async def fetchrow(self, sql, *args):
         return None
+
+
+class ScriptedReplaceMySQL(FakeConvMySQL):
+    """模拟MySQL的rowcount语义: UPDATE命中旧行但值未变化时rowcount=0.
+
+    has_assistant控制末条assistant是否存在; dedicated_conn返回自身以记录事务边界.
+    """
+
+    def __init__(self, has_assistant: bool):
+        super().__init__()
+        self.last_assistant_id = 9001 if has_assistant else None
+        self.update_args = None
+        self.events: list[str] = []
+
+    @asynccontextmanager
+    async def dedicated_conn(self):
+        yield self
+
+    async def begin(self):
+        self.events.append("begin")
+
+    async def commit(self):
+        self.events.append("commit")
+
+    async def rollback(self):
+        self.events.append("rollback")
+
+    async def fetchrow(self, sql, *args):
+        if "FROM conversation_messages" in sql and "FOR UPDATE" in sql:
+            return {"id": self.last_assistant_id} if self.last_assistant_id is not None else None
+        return await super().fetchrow(sql, *args)
+
+    async def execute(self, sql, *args):
+        if sql.startswith("UPDATE conversation_messages SET content"):
+            self.update_args = args
+            self.events.append("update")
+            return 0  # MySQL默认FOUND_ROWS关闭: 相同content+metadata的UPDATE rowcount=0
+        return await super().execute(sql, *args)
 
 
 @pytest.mark.asyncio
@@ -128,27 +167,17 @@ async def test_persist_records_mode_for_user_and_assistant():
 
 @pytest.mark.asyncio
 async def test_persist_regenerate_skips_user_and_replaces_last_assistant():
-    """FIX-07: regenerate — 不再INSERT user(重复历史根因); replace命中1行→不追加assistant."""
+    """1.0.1: 相同回答重新生成时UPDATE rowcount=0, 仍应识别为已替换而不追加assistant."""
     from apps.api.query import _persist
 
-    class ReplaceMySQL(FakeConvMySQL):
-        def __init__(self, replaced_rows):
-            super().__init__()
-            self._replaced = replaced_rows
-            self.replace_args = None
-
-        async def execute(self, sql, *args):
-            if "UPDATE conversation_messages SET content" in sql:
-                self.replace_args = args
-                return self._replaced
-            return await super().execute(sql, *args)
-
-    m = ReplaceMySQL(replaced_rows=1)
+    m = ScriptedReplaceMySQL(has_assistant=True)
     await _persist(m, "conv1", "user_a", "问题", "新回答", metadata={"source": "kb_grounded"},
                    mode="agent", save_user=False, replace_last_assistant=True)
     assert not any(i[2] == "user" for i in m.inserts), "重试后不得再存一条user(刷新出现重复历史)"
-    assert m.inserts == [], "替换命中时不得再追加assistant行"
-    assert m.replace_args is not None and "agent" in (m.replace_args[1] or "")
+    assert m.inserts == [], "找到了末条assistant时, 即使UPDATE rowcount=0也不得再追加assistant行"
+    assert m.update_args is not None and m.update_args[2] == 9001, "必须按显式读取的最后一条消息id更新"
+    assert "agent" in (m.update_args[1] or "")
+    assert m.events == ["begin", "update", "commit"], "读取与更新必须在同一事务内完成"
 
 
 @pytest.mark.asyncio
@@ -156,19 +185,9 @@ async def test_persist_regenerate_falls_back_to_insert_when_no_assistant_row():
     """上次停止在done前未落库(无assistant行) → 替换0行 → 回退插入assistant(历史不丢这轮回答)."""
     from apps.api.query import _persist
 
-    class ReplaceMySQL(FakeConvMySQL):
-        def __init__(self):
-            super().__init__()
-            self.replaced = None
-
-        async def execute(self, sql, *args):
-            if "UPDATE conversation_messages SET content" in sql:
-                self.replaced = 0
-                return 0
-            return await super().execute(sql, *args)
-
-    m = ReplaceMySQL()
+    m = ScriptedReplaceMySQL(has_assistant=False)
     await _persist(m, "conv1", "user_a", "问题", "回答", mode="kb",
                    save_user=False, replace_last_assistant=True)
-    assert m.replaced == 0
+    assert m.update_args is None, "无assistant行时不得按空id执行UPDATE"
     assert [i[2] for i in m.inserts] == ["assistant"], "0行替换必须回退为插入assistant"
+    assert m.events == ["begin", "rollback"], "无assistant行时只回滚只读事务"

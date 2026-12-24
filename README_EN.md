@@ -114,7 +114,7 @@ Three steps: **① generate an access token** (the "MCP 接入" panel at the bot
 **Host dev mode** — dependencies via `docker compose up -d`, API on your machine:
 
 ```bash
-uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.0"   # requires the v1.0.0 tag to be published
+uv tool install "deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.1"
 # or inside the repo: pip install -e ".[mcp]"
 ```
 
@@ -207,6 +207,6 @@ curl -X POST http://localhost:8000/api/v1/query \
 ## Docs
 
 - [Baseline](docs/trials/baseline.md) · [Design](DESIGN.md) · [Trials archive](docs/trials/)
-- [v1.0 release acceptance record](docs/V1_RELEASE_ACCEPTANCE.md) (Chinese; actual verification scope, known limitations, and the deferred 1.0.1 fix)
+- [v1.0 release acceptance record](docs/V1_RELEASE_ACCEPTANCE.md) (Chinese; actual verification scope and known limitations; the duplicate-message defect was fixed in 1.0.1)
 
 If DeepRAG helps your RAG engineering or learning, please consider giving it a **Star ⭐**.

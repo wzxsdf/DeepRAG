@@ -571,18 +571,34 @@ class ConversationRepository:
             conversation_id, user_id)
 
     async def replace_last_assistant(self, conversation_id: str, user_id: str, content: str,
-                                     metadata: dict | None = None) -> int:
+                                     metadata: dict | None = None) -> bool:
         """FIX-07: 重新生成语义 — 原子替换最后一条assistant回答(不重复存user, 不追加多条assistant).
-        返回1=替换了旧行, 0=无assistant行(上次未持久化, 如停止在done前) → 调用方改走插入.
-        派生表包装: MySQL不允许UPDATE直接子查询同表LIMIT."""
+        返回True=替换了旧行, False=无assistant行(上次未持久化, 如停止在done前) → 调用方改走插入.
+
+        1.0.1: 不能靠UPDATE rowcount判断是否命中 — MySQL默认返回"实际变化行数", 重新生成
+        得到完全相同的content+metadata时rowcount=0, 旧实现会误判未替换并追加重复assistant.
+        改为同一事务内显式SELECT末条消息id并FOR UPDATE锁定, 再按id更新; 无论值是否变化,
+        只要末条assistant存在就返回True."""
         import json as _json
         meta_text = _json.dumps(metadata, ensure_ascii=False) if metadata else None
-        replaced = await self._m.execute(
-            "UPDATE conversation_messages SET content=%s, metadata=%s WHERE id = "
-            "(SELECT id FROM (SELECT id FROM conversation_messages WHERE conversation_id=%s "
-            "AND user_id=%s AND role='assistant' ORDER BY id DESC LIMIT 1) AS last_row)",
-            content, meta_text, conversation_id, user_id)
-        return replaced
+        async with self._m.dedicated_conn() as conn:
+            await conn.begin()
+            try:
+                row = await conn.fetchrow(
+                    "SELECT id FROM conversation_messages WHERE conversation_id=%s "
+                    "AND user_id=%s AND role='assistant' ORDER BY id DESC LIMIT 1 FOR UPDATE",
+                    conversation_id, user_id)
+                if not row:
+                    await conn.rollback()
+                    return False
+                await conn.execute(
+                    "UPDATE conversation_messages SET content=%s, metadata=%s WHERE id=%s",
+                    content, meta_text, row["id"])
+                await conn.commit()
+                return True
+            except Exception:
+                await conn.rollback()
+                raise
 
     async def owns_conversation(self, conversation_id: str, user_id: str) -> bool:
         """FIX-07: 会话归属校验(regenerate入口防跨用户替换他人会话)."""

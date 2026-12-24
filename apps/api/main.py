@@ -19,12 +19,12 @@ setup_logging()  # ponytail: 尽早配置structlog(任何log前)
 
 
 def _api_version() -> str:
-    """WP-10: 版本单源 — 包元数据(pyproject), 未安装(源码直跑)回退1.0.0. 修与pyproject漂移."""
+    """WP-10: 版本单源 — 包元数据(pyproject), 未安装(源码直跑)回退1.0.1. 修与pyproject漂移."""
     from importlib.metadata import PackageNotFoundError, version
     try:
         return version("deeprag")
     except PackageNotFoundError:
-        return "1.0.0"
+        return "1.0.1"
 
 
 app = FastAPI(

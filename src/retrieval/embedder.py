@@ -4,6 +4,7 @@ import asyncio
 
 import httpx
 
+
 def _embed_config() -> tuple[str, dict[str, str], str]:
     """Read embedding endpoint settings dynamically so runtime/test changes take effect."""
     from src.core.config import get_settings

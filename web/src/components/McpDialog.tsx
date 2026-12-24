@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { cn } from "@/lib/utils"
 
 // 发版时同步: 免 clone 安装命令固定的 git tag(可复现, 不随 main 漂移)
-const INSTALL_REF = "v1.0.0"
+const INSTALL_REF = "v1.0.1"
 const ENV_FILE_PLACEHOLDER = "/path/to/DeepRAG/.env"
 const COMPOSE_PLACEHOLDER = "/path/to/DeepRAG/docker-compose.full.yml"
 

@@ -48,7 +48,7 @@ async def run(command: list[str], query: str, ask: bool, verbose: bool) -> bool:
         from mcp.client.stdio import stdio_client
     except ImportError as e:  # mcp是可选依赖([mcp] extra); 缺失时给出装法而不是裸ImportError栈
         print(f"  [FAIL] 环境: 未安装 mcp SDK({e}) — pip install -e \".[mcp]\" 或 "
-              "uv tool install \"deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.0\"")
+              "uv tool install \"deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.1\"")
         return False
 
     results: list[tuple[str, bool, str]] = []
@@ -148,7 +148,7 @@ def _hint(stderr_text: str) -> str:
                 "重建: docker compose -f <compose> up -d --build")
     if "FastMCP was renamed" in stderr_text or "No module named 'mcp" in stderr_text:
         return ("运行环境里的 mcp 依赖不对(装到了 2.x 或没装 extra). 容器镜像请 --build 重建; "
-                "宿主机: uv tool install \"deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.0\" "
+                "宿主机: uv tool install \"deeprag[mcp] @ git+https://github.com/wzxsdf/DeepRAG@v1.0.1\" "
                 "或 pip install -e \".[mcp]\"")
     return ""
 

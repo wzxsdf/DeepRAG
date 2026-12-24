@@ -4,6 +4,56 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-24
+
+补丁版：修复“重新生成得到完全相同回答”时重复出现 assistant 消息的问题，并纳入 v1.0.0
+之后合入的检索配置与长期记忆修复。无数据库迁移、无公开 API 契约变化。
+
+### Fixed
+
+- **重新生成相同回答会产生重复 assistant 消息**：`replace_last_assistant()` 原依赖
+  `UPDATE` rowcount 判断是否命中，但 MySQL 默认返回“实际变化行数”——回答正文与 metadata
+  完全相同时 rowcount=0，`_persist()` 会回落为 INSERT，刷新后历史里多出一条 assistant。
+  现改为同一事务内用 `SELECT ... FOR UPDATE` 显式锁定最后一条 assistant 的 id，再按 id
+  更新；只要旧回答存在就返回已替换，只有确实没有可替换行时才插入。新增相同内容重新生成
+  的单元回归与真实 MySQL 8.0.46 回归。
+- **查询 embedding 配置仍是导入期快照**（社区 PR #12）：`src/retrieval/embedder.py`
+  原用 `os.getenv` 在模块导入时缓存 URL/headers/model，不读 `Settings`；未配置 base URL
+  时请求地址会缺主机只剩 `/embeddings`，base URL 带尾斜杠时会产生 `//embeddings`。
+  现每次调用经 `get_settings()` 动态读取并归一尾斜杠。
+- **长期记忆搜索被 aware/naive 时间戳混比静默清空**（社区 PR #12）：
+  `LongTermMemoryStore.search_with_scores()` 用 naive `datetime.now()` 比较可能带时区的
+  `valid_until`/`created_at`，`TypeError` 被外层捕获后返回 `[]`；LRU 淘汰排序也可能把
+  UTC aware 时间按本地墙钟混排。现按时间戳自身时区比较、淘汰时先换算到本地墙钟；
+  `top_k <= 0` 在 embedding 调用前直接返回空。长期记忆仍默认关闭。
+
+### Changed
+
+- README（中/英）、MCP 接入面板与 `deeprag mcp-check` 的免 clone 安装标签统一更新为
+  `v1.0.1`；`pyproject.toml` 与 API 未安装时的版本回退值同步为 `1.0.1`。
+
+### 升级说明
+
+- 无需数据库迁移，也不改变 HTTP/CLI 参数契约。使用 Docker 全栈时拉取含 `v1.0.1`
+  的代码后执行 `docker compose -f docker-compose.full.yml up -d --build`，让 API、worker
+  与 web 都换到同一版本。
+- 长期记忆仍是默认关闭的可选能力；本次修复不改变检索、生成或排序的默认策略。
+
+### 验证口径（2026-12-24 实测）
+
+- 离线全量：`python -m pytest tests -q` **352 passed, 34 skipped**（集成测试按
+  `DEEPRAG_IT=1` 门控跳过）；`ruff check src apps tests` 全过。
+- 真实服务集成：真实 MySQL 8.0.46（:13306）、Qdrant 1.15.5（:16333）、Redis 7（:16379），
+  `DEEPRAG_IT=1 python -m pytest tests/integration -q` **33 passed**；其中新增
+  “相同回答重新生成”用例走真实 MySQL，验证两次保存后仍只有 1 条 user + 1 条 assistant。
+- 前端：`npm run lint` 0 errors（1 个既有 fast-refresh warning）、`npm run test` 10 passed、
+  `npm run build` 通过（既有 >500 kB chunk 警告）。
+- 版本：安装元数据与 API `_api_version()` 均返回 `1.0.1`。
+- 未运行真实 LLM/embedding 的 golden 对照或 LongBench（需要付费凭据/预算，超出本次补丁
+  验证范围）；本次没有改动检索排序或生成提示词。
+
+## [1.0.0] - 2026-12-24
+
 ### 2026-12-24 第二轮验收修复（FIX-01~FIX-08，验收 FAIL 清偿）
 
 > 背景：2026-12-23 验收在真实 MySQL 8.0.46 / 真实 aiomysql / 真实 Docker/Linux 构建上复测,
@@ -195,6 +245,8 @@ MCP 接入可用性补完。v0.3.0 发布的 MCP server 在开发机上可用，
 - 首个版本：CRAG 参考实现 + 可复现评测台
 - 安全加固：检索范围服务端收敛、JWT fail-fast、登录 / 注册限流
 
+[1.0.1]: https://github.com/wzxsdf/DeepRAG/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/wzxsdf/DeepRAG/compare/v0.4.0...v1.0.0
 [0.4.0]: https://github.com/wzxsdf/DeepRAG/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/wzxsdf/DeepRAG/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/wzxsdf/DeepRAG/compare/v0.2.0...v0.3.0
