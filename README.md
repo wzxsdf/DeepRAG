@@ -315,6 +315,8 @@ DeepRAG/
 
 当前正式版本是 **v1.0.1**（2026-12-24），详见 [CHANGELOG](CHANGELOG.md) 与 [Releases](https://github.com/wzxsdf/DeepRAG/releases)。已落地 CRAG 自纠、混合检索消融、独立 judge 评测、安全加固、独立入库 worker、MCP、`deeprag` CLI 与本地/OSS 对象存储。
 
+下一阶段草案：[v1.1 可公网运营的单机版规划](docs/V1_1_PUBLIC_DEPLOYMENT_PLAN.md)（邀请制公网 Beta 的发布门槛、工作包与验收清单）。
+
 后续优先事项：
 
 - [ ] **待决策：golden 对照复跑（高优先级）**——中文 token 估算校准后多轮治理窗口变小，v5 的 0.950 是旧口径；需重跑确认无回退，同轮覆盖 kb 片段截断 600 与 plan 步骤并行变化（约 ¥5–8 / 120 问 / 20–40 分钟，`deeprag eval run --only crag`）。
@@ -329,6 +331,7 @@ DeepRAG/
 - [docs/V1_RELEASE_ACCEPTANCE.md](docs/V1_RELEASE_ACCEPTANCE.md) — 1.0 验收范围、实测结果与已知限制
 - [docs/trials/baseline.md](docs/trials/baseline.md) — golden 基线与治疗组注记
 - [docs/API_REFERENCE.md](docs/API_REFERENCE.md) — API 参考（历史文档；以运行中的 OpenAPI 为准）
+- [docs/V1_1_PUBLIC_DEPLOYMENT_PLAN.md](docs/V1_1_PUBLIC_DEPLOYMENT_PLAN.md) — 下一阶段公网部署规划（草案）
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 开发约定与提交前检查
 - [README_EN.md](README_EN.md) — English README
 - [docs/](docs/) — 架构、评测、专题文章与验收档案；其中标记为存档的早期设计稿仅作历史参考
