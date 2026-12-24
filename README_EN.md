@@ -177,7 +177,7 @@ deeprag bench score --workspace data/bench/longbench/<dir>                 # re-
 
 ![CRAG answer with execution trace and citations](docs/screenshots/chat_citation.png)
 
-More screenshots in the [Chinese README](README.md#-界面一览).
+More screenshots in the [Chinese README](README.md#界面一览).
 
 Query (auth required since P3):
 

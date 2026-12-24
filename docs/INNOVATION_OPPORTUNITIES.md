@@ -1,6 +1,6 @@
 # DeepRAG 创新机会和技术趋势分析
 
-> ⚠️ 存档说明：本文是 2026-08 的头脑风暴稿，仅作思路存档；项目实际演进见 [CHANGELOG](../CHANGELOG.md) 与 [Roadmap](../README.md#-roadmap)。
+> ⚠️ 存档说明：本文是 2026-08 的头脑风暴稿，仅作思路存档；项目实际演进见 [CHANGELOG](../CHANGELOG.md) 与 [Roadmap](../README.md#roadmap)。
 
 ## 🧠 头脑风暴：创新功能点
 

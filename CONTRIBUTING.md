@@ -1,6 +1,6 @@
 # 贡献指南 / Contributing
 
-感谢关注 DeepRAG！无论 issue、文档修正还是代码 PR 都欢迎。开始前请先看 [README](README.md) 与 [Roadmap](README.md#-roadmap)——标注未勾选的方向都是好的切入点；拿不准可以先开 issue 讨论。
+感谢关注 DeepRAG！无论 issue、文档修正还是代码 PR 都欢迎。开始前请先看 [README](README.md) 与 [Roadmap](README.md#roadmap)——标注未勾选的方向都是好的切入点；拿不准可以先开 issue 讨论。
 
 ## 环境搭建 / Setup
 
