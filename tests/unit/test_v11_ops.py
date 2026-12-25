@@ -1,6 +1,7 @@
 """v1.1 ops helpers: Qdrant snapshot stream and alert evaluation (offline)."""
 
 import json
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -165,3 +166,77 @@ async def test_metrics_and_alerts(tmp_path, monkeypatch):
     assert metrics["jobs_oldest_active_age_seconds"] == 4000
     assert metrics["failed_jobs_last_hour"] == 7
     assert len(alerts) >= 5 and any("备份" in a for a in alerts) and any("费用" in a for a in alerts)
+
+
+@pytest.mark.asyncio
+async def test_backup_failure_marker_and_worker_heartbeat_alerts(tmp_path, monkeypatch):
+    from src.core.config import get_settings
+    from src.ops.metrics import collect_metrics, evaluate_alerts
+
+    now = datetime.now(timezone.utc)
+    (tmp_path / "last_success.json").write_text(json.dumps(
+        {"completed_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "archive": "ok.tar.gz"}), encoding="utf-8")
+    (tmp_path / "last_failure.json").write_text(json.dumps(
+        {"failed_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "exit_code": 1}), encoding="utf-8")
+    s = get_settings()
+    for k, v in dict(storage_backend="oss", ops_backup_dir=str(tmp_path),
+                    ops_alert_worker_max_age_seconds=120,
+                    ops_alert_backup_max_age_hours=36).items():
+        monkeypatch.setattr(s, k, v)
+
+    class StaleHeartbeat(_MetricsMySQL):
+        async def fetchrow(self, sql, *args):
+            if "ops:worker:heartbeat" in sql:
+                return {"used_value": int(time.time()) - 600}
+            return await super().fetchrow(sql, *args)
+
+    metrics = await collect_metrics(StaleHeartbeat())
+    alerts = evaluate_alerts(metrics)
+    assert metrics["backup"]["last_failure_newer"] is True, "同秒/更新的失败标记必须压过成功标记"
+    assert any("最近一次备份失败" in a for a in alerts)
+    assert metrics["worker_heartbeat_age_seconds"] >= 600
+    assert any("worker 心跳已过期" in a for a in alerts)
+
+    class FreshHeartbeat(_MetricsMySQL):
+        async def fetchrow(self, sql, *args):
+            if "ops:worker:heartbeat" in sql:
+                return {"used_value": int(time.time())}
+            return await super().fetchrow(sql, *args)
+
+    fresh = await collect_metrics(FreshHeartbeat())
+    fresh_alerts = evaluate_alerts(fresh)
+    assert fresh["worker_heartbeat_age_seconds"] <= 2
+    assert not any("worker 心跳" in a for a in fresh_alerts)
+    assert any("最近一次备份失败" in a for a in fresh_alerts), "成功备份不掩盖更新的失败标记"
+    (tmp_path / "last_failure.json").unlink()
+    cleared = await collect_metrics(StaleHeartbeat())
+    # no failure marker + fresh success (but stale heartbeat still alerts)
+    assert not any("最近一次备份失败" in a for a in evaluate_alerts(cleared))
+
+
+@pytest.mark.asyncio
+async def test_send_webhook_posts_json_payload(monkeypatch):
+    import httpx
+
+    from src.ops.metrics import send_webhook
+
+    seen = {}
+
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return None
+
+        async def post(self, url, json=None):
+            seen["url"], seen["json"] = url, json
+            return SimpleNamespace(raise_for_status=lambda: None)
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    await send_webhook("http://alerts.invalid/hook", {"text": "hi", "alerts": ["a"], "source": "deeprag"})
+    assert seen["url"] == "http://alerts.invalid/hook"
+    assert seen["json"]["alerts"] == ["a"] and seen["json"]["source"] == "deeprag"

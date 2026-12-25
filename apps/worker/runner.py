@@ -47,6 +47,18 @@ class IngestionWorker:
             self._mysql = store
         return self._mysql
 
+    async def _write_heartbeat(self, mysql) -> None:
+        """进程存活心跳（unix 秒）写 quota_counters；告警检查据此发现 worker 下线."""
+        try:
+            await mysql.execute(
+                "INSERT INTO quota_counters (counter_key, used_value) "
+                "VALUES ('ops:worker:heartbeat', %s) "
+                "ON DUPLICATE KEY UPDATE used_value=VALUES(used_value)", int(time.time()))
+        except Exception as e:
+            from src.core.logging import log
+
+            log.warning("worker_heartbeat_write_failed", error=type(e).__name__, msg=str(e)[:120])
+
     async def claim_next(self) -> dict | None:
         """原子认领下一条可执行任务(见IndexingJobRepository.claim_next)."""
         from src.storage.repositories import IndexingJobRepository
@@ -322,6 +334,7 @@ class IngestionWorker:
         from src.security.ops_switches import ModelCallsDisabledError, ensure_model_calls_enabled
 
         mysql = await self._db()
+        await self._write_heartbeat(mysql)
         try:
             await ensure_model_calls_enabled(mysql)
         except ModelCallsDisabledError as e:

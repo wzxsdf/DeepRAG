@@ -164,6 +164,8 @@ class Settings(BaseSettings):
     ops_alert_failed_jobs_last_hour: int = 5
     ops_alert_disk_percent: int = 85
     ops_alert_backup_max_age_hours: int = 36
+    # worker 每轮轮询写 ops:worker:heartbeat；超过该秒数无心跳即告警
+    ops_alert_worker_max_age_seconds: int = 120
 
     # --- 演示语料(20261204: 首启自动灌入golden语料到default库, 让用户上传前就能看到CRAG全过程) ---
     seed_demo: bool = False

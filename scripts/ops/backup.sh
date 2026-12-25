@@ -33,7 +33,19 @@ restore_services() {
     "${COMPOSE[@]}" start caddy api worker >/dev/null 2>&1 || true
   fi
 }
-trap restore_services EXIT
+backup_exit() {
+  rc=$?
+  restore_services || true
+  if [ "$rc" -eq 0 ]; then
+    # A later success clears the failure marker so the alert stops.
+    rm -f "$BACKUP_DIR/last_failure.json" 2>/dev/null || true
+  else
+    printf '{"failed_at":"%s","exit_code":%s}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" \
+      > "$BACKUP_DIR/last_failure.json" 2>/dev/null || true
+    echo "[backup] FAILED (exit $rc); recorded $BACKUP_DIR/last_failure.json" >&2
+  fi
+}
+trap backup_exit EXIT
 
 echo "[backup] stopping public entry + API + worker for a consistent snapshot"
 "${COMPOSE[@]}" stop caddy api worker >/dev/null

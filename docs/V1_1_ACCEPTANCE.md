@@ -12,16 +12,16 @@
 | WP-02 持久配额与成本 | 迁移 `005`：`user_quota_overrides`、`quota_counters`、`usage_ledger`；迁移 `006`：`ops_switches`、`model_call_leases`。生产查询按用户/全局预扣月 token/费用与请求数，结束按实际 usage 结算，失败保留预扣；流式/非流式/重试/Agent/Embedding/Rerank 接入采集；全站月/日费用硬顶与 80% 告警；查询级模型并发上限（MySQL 租约、到期自动回收、429 `model_concurrency`）；管理员紧急停用 `model_calls` 开关（即时生效，无需重启；查询入口 503、worker 不再认领新任务）；管理员可查看当前用量、最近账本明细、覆盖额度、重置用户计数（审计）。 |
 | WP-03 上传/解析边界 | 每用户存储/文档/待处理任务/KB 配额与磁盘水位；presign 检查，confirm 在每用户 MySQL 命名锁内复检；本地预览 `FileResponse` 流式/Range；PDF 在可杀子进程解析（墙钟超时、页数/提取字符上限、POSIX CPU/内存 rlimit）；worker 可配并发与每用户活跃任务上限；停用/注销账号时取消其任务，worker 预检与发布事务均拒绝已停用的 owner/uploader。 |
 | WP-04 账号/管理员/审计 | `users.role/is_active/token_version`；邀请码哈希存储、邮件绑定、过期/次数/撤销、并发单赢家；`invite_codes`、`audit_logs`；管理员 API 用户列表/启禁用/角色/重置密码/**注销用户及数据**/邀请/审计/配额；`deeprag admin bootstrap`；禁用/重置/改密撤销旧 JWT 与 MCP；普通用户不能访问 `/metrics` 或 `/admin/*`。 |
-| WP-05 备份恢复 | `src.ops.qdrant_backup` 原生快照流；`scripts/ops/backup.sh` 停写一致点备份 MySQL/Qdrant/对象卷并生成清单/SHA256、可选 GPG 加密、异机 hook、保留清理、成功标记；`scripts/ops/restore.sh` 校验、恢复三份数据、清 Redis、启动并等 ready。 |
-| WP-06 可观测性与 runbook | `src.ops.metrics` 采集队列/最老任务/失败/过期租约/月费用/日费用/磁盘/备份；`python -m src.ops.alert_check` 输出告警并可 POST webhook；管理员 `GET /api/v1/admin/observability`；Caddy/容器日志轮转、no-new-privileges；[部署与运维手册](V1_1_OPERATIONS.md)。 |
+| WP-05 备份恢复 | `src.ops.qdrant_backup` 原生快照流；`scripts/ops/backup.sh` 停写一致点备份 MySQL/Qdrant/对象卷并生成清单/SHA256、可选 GPG 加密、异机 hook、保留清理、成功标记与 `last_failure.json` 失败标记；`scripts/ops/restore.sh` 校验、恢复三份数据、清 Redis、启动并等 ready。 |
+| WP-06 可观测性与 runbook | `src.ops.metrics` 采集队列/最老任务/失败/过期租约/月费用/日费用/磁盘/备份/备份失败标记/worker 心跳；`python -m src.ops.alert_check` 输出告警并可 POST webhook；管理员 `GET /api/v1/admin/observability`；Caddy/容器日志轮转、no-new-privileges；[部署与运维手册](V1_1_OPERATIONS.md)。 |
 
 ## 2. 本机实测
 
 | 检查 | 结果 |
 |---|---|
 | `ruff check src apps tests` | 通过 |
-| `python -m pytest tests -q` | **384 passed, 51 skipped**（集成按 `DEEPRAG_IT` 门控） |
-| `DEEPRAG_IT=1 pytest tests/integration -q` | **51 passed**（160.6s）；真实 MySQL 8.0.46、Qdrant 1.15.5、Redis 7。包含迁移 005/006 升级/并发、邀请码并发兑换、JWT 撤销、配额并发预扣/重启持久、存储配额释放、每用户 worker 认领上限、账号注销与停用任务回收、全局日预算、模型并发租约、紧急停用开关、管理员用量/重置、完整上传入库 smoke（走真实 PDF 隔离子进程） |
+| `python -m pytest tests -q` | **387 passed, 51 skipped**（集成按 `DEEPRAG_IT` 门控） |
+| `DEEPRAG_IT=1 pytest tests/integration -q` | **51 passed**（163.2s）；真实 MySQL 8.0.46、Qdrant 1.15.5、Redis 7。包含迁移 005/006 升级/并发、邀请码并发兑换、JWT 撤销、配额并发预扣/重启持久、存储配额释放、每用户 worker 认领上限、账号注销与停用任务回收、全局日预算、模型并发租约、紧急停用开关、管理员用量/重置、完整上传入库 smoke（走真实 PDF 隔离子进程） |
 | 前端 `npm run lint / test / build` | 0 errors（1 既有 warning）、10 passed、构建通过 |
 | `docker compose ... config --quiet` | 本地全栈与生产模板均通过（生产模板用 `.env.production.example` 做静态解析） |
 | `bash -n scripts/ops/{backup,restore}.sh` | 通过；另见 §2.1 的真实脚本演练 |
@@ -158,6 +158,24 @@ LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真
   Caddy 128m/1/256，可用环境变量覆盖）；`docker compose config` 通过，`docker inspect` 实测这 7 个容器
   HostConfig.Memory/NanoCpus/PidsLimit 与配置一致。这是资源上限生效证据，不是容量压测
   （50 账号/5 并发/20GB 仍未压测）；容器仍以镜像默认用户（root）运行，未做非 root 切换。
+
+### 2.6 worker 存活心跳、备份失败标记与 webhook 送达（2026-12-25）
+
+- worker 每轮 `run_once` 把当前 unix 秒写入 `quota_counters.ops:worker:heartbeat`（写失败只告警、不影响
+  任务循环）；observability/告警检查读取为 `worker_heartbeat_age_seconds`，缺失或超过
+  `OPS_ALERT_WORKER_MAX_AGE_SECONDS`（默认 120s）时产生告警。
+- `backup.sh` 的 EXIT trap 在任何非零退出时写 `$BACKUP_DIR/last_failure.json`
+  `{"failed_at":"...","exit_code":N}`；下一次成功备份清除该标记。observability 的 `backup` 返回
+  `last_failure_at`/`last_failure_newer`；失败晚于最近成功（或没有成功记录）时告警
+  “最近一次备份失败…”。此前只有 `last_success.json` 年龄判断，当天失败要等到超过 36h 才告警。
+- 实测（一次性本机 loopback HTTP 接收器 + 测试 MySQL）：`python -m src.ops.alert_check` 在备份目录缺失等
+  条件触发下 exit 1；本地 `127.0.0.1` 接收器收到 1 次 POST（`content-type: application/json`），
+  payload 含 `text`/`source=deeprag`/`alerts`/`metrics`，文本包含“备份状态异常”“worker 心跳缺失”等告警。
+- 单测（`tests/unit/test_v11_ops.py`）：失败标记晚于成功标记 → `last_failure_newer=True` 并产生备份失败
+  告警，删除失败标记后告警消失；心跳 600 秒前 → “worker 心跳已过期”，当前心跳 → 无心跳告警；
+  `send_webhook` 将 text/alerts/source 作为 JSON POST 到配置 URL。
+- 边界：实际通知服务（企业微信/钉钉/邮件网关）与 webhook 重试/静默规则未实测；当前告警检查是
+  周期退出码模型（0 正常 / 1 告警 / 2 webhook 失败），需要外部 cron/调度器触发。
 
 ## 3. 尚未完成、不能声称已通过的发布门禁
 

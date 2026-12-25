@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,10 @@ async def collect_metrics(mysql: Any) -> dict:
     expired = await mysql.fetchrow(
         "SELECT COUNT(*) AS c FROM indexing_jobs WHERE status='RUNNING' "
         "AND (lease_expires_at IS NULL OR lease_expires_at < NOW())")
+    hb = await mysql.fetchrow(
+        "SELECT used_value FROM quota_counters WHERE counter_key='ops:worker:heartbeat'")
+    hb_ts = int((hb or {}).get("used_value", 0) or 0)
+    hb_age = max(0, int(time.time() - hb_ts)) if hb_ts > 0 else None
     now = datetime.now(timezone.utc)
     month, day = now.strftime("%Y%m"), now.strftime("%Y%m%d")
     costs = await mysql.fetch(
@@ -64,6 +69,8 @@ async def collect_metrics(mysql: Any) -> dict:
         "failed_jobs_threshold": s.ops_alert_failed_jobs_last_hour,
         "disk_threshold_percent": s.ops_alert_disk_percent,
         "backup": _backup_status(s.ops_backup_dir),
+        "worker_heartbeat_age_seconds": hb_age,
+        "worker_heartbeat_threshold_seconds": s.ops_alert_worker_max_age_seconds,
     }
     return summary
 
@@ -71,16 +78,39 @@ async def collect_metrics(mysql: Any) -> dict:
 def _backup_status(backup_dir: str) -> dict:
     from src.core.env import resolve_path
 
-    marker = Path(resolve_path(backup_dir)) / "last_success.json"
+    base = Path(resolve_path(backup_dir))
+    marker = base / "last_success.json"
+    failure_info = None
+    failure_ts = None
+    failure_marker = base / "last_failure.json"
+    if failure_marker.is_file():
+        try:
+            failure_info = json.loads(failure_marker.read_text(encoding="utf-8"))
+            failure_ts = datetime.fromisoformat(str(failure_info["failed_at"]).replace("Z", "+00:00"))
+        except Exception as e:
+            failure_info = {"parse_error": type(e).__name__}
+            failure_ts = None
+
+    def _failure_fields() -> dict:
+        return {
+            "last_failure_at": (failure_info or {}).get("failed_at"),
+            "last_failure_newer": failure_info is not None,
+        }
+
     if not marker.is_file():
-        return {"ok": False, "reason": "last_success.json not found", "age_hours": None}
+        return {"ok": False, "reason": "last_success.json not found", "age_hours": None,
+                **_failure_fields()}
     try:
         data = json.loads(marker.read_text(encoding="utf-8"))
         completed = datetime.fromisoformat(str(data["completed_at"]).replace("Z", "+00:00"))
         age = (datetime.now(timezone.utc) - completed).total_seconds() / 3600
-        return {"ok": True, "age_hours": round(age, 2), "archive": data.get("archive", "")}
+        newer = failure_info is not None and (failure_ts is None or failure_ts >= completed)
+        return {"ok": True, "age_hours": round(age, 2), "archive": data.get("archive", ""),
+                "last_failure_at": (failure_info or {}).get("failed_at"),
+                "last_failure_newer": newer}
     except Exception as e:
-        return {"ok": False, "reason": f"invalid backup marker: {type(e).__name__}", "age_hours": None}
+        return {"ok": False, "reason": f"invalid backup marker: {type(e).__name__}", "age_hours": None,
+                **_failure_fields()}
 
 
 def evaluate_alerts(metrics: dict) -> list[str]:
@@ -110,6 +140,14 @@ def evaluate_alerts(metrics: dict) -> list[str]:
         max_age = get_settings().ops_alert_backup_max_age_hours
         if backup.get("age_hours") is not None and backup["age_hours"] > max_age:
             alerts.append(f"最近成功备份已过去 {backup['age_hours']} 小时（阈值 {max_age}）")
+    if backup.get("last_failure_newer"):
+        alerts.append(f"最近一次备份失败（{backup.get('last_failure_at')}），尚无更新的成功备份")
+    hb_age = metrics.get("worker_heartbeat_age_seconds")
+    hb_limit = metrics.get("worker_heartbeat_threshold_seconds", 120)
+    if hb_age is None:
+        alerts.append("worker 心跳缺失: 未观测到存活的 worker")
+    elif hb_age > hb_limit:
+        alerts.append(f"worker 心跳已过期 {hb_age}s（阈值 {hb_limit}s）")
     return alerts
 
 

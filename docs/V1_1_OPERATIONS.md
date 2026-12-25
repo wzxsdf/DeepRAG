@@ -129,7 +129,8 @@ BACKUP_REQUIRE_OFFSITE=1 \
 bash scripts/ops/backup.sh
 ```
 
-成功后写入 `$BACKUP_DIR/last_success.json`；保留天数由 `BACKUP_RETENTION_DAYS` 控制。
+成功后写入 `$BACKUP_DIR/last_success.json`；任何一步失败会写入 `$BACKUP_DIR/last_failure.json`
+（`failed_at`/`exit_code`），下一次成功备份会清除它。保留天数由 `BACKUP_RETENTION_DAYS` 控制。
 备份不含 `.env.production`/证书私钥（将密钥放入独立密码管理器）；Redis 是可选缓存，不备份，
 恢复时清空即可。Caddy 的 `caddy_data` 证书卷可按需由 ACME 自动重签。
 
@@ -179,7 +180,10 @@ docker compose --env-file .env.production -f docker-compose.prod.yml \
 退出码：`0` 正常、`1` 有告警（打印文本；若 `OPS_ALERT_WEBHOOK_URL` 非空会 POST 通用 JSON）、
 `2` 告警已产生但 webhook 投递失败。Webhook payload 含 `text`、`alerts`、`metrics`，可按所用
 通知服务做一层转发。建议 cron 每 5 分钟执行，备份每天执行。告警项包括：队列最老任务年龄、
-最近一小时失败任务、过期运行租约、磁盘水位、全站月/日费用达到 80%、备份缺失/过期。
+最近一小时失败任务、过期运行租约、磁盘水位、全站月/日费用达到 80%、备份缺失/过期/
+最近一次备份失败未被后续成功覆盖、worker 心跳缺失或超过 `OPS_ALERT_WORKER_MAX_AGE_SECONDS`。
+worker 每轮轮询会把当前 unix 秒写入 `quota_counters` 的 `ops:worker:heartbeat` 行，
+这也是 worker 存活的判据；该行缺失时告警同样触发。
 
 日志由 Docker `json-file` 限制为每服务 10MB × 5 个；请同时将日志转发到宿主机/集中系统。
 `request_id`、`user_id` 与状态会出现在日志中，但不要打开 provider 原始请求正文日志。
