@@ -138,3 +138,7 @@ jobs:
         run: docker build -t deeprag-api .
       - name: Build web image
         run: docker build -t deeprag-web ./web
+      - name: Validate production compose template
+        run: |
+          cp .env.production.example .env.production
+          docker compose --env-file .env.production -f docker-compose.prod.yml config --quiet

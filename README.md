@@ -54,11 +54,11 @@ bash start.sh                        # 同时启动 worker、API(:8000) 与 Web(
 ### 部署与上线边界
 
 - **定位**：1.0.x 验证的是单实例自托管、单默认租户、用户级知识库隔离，不是组织级多租户，也不是开箱即用的公网 SaaS。
-- **入口与配置**：全栈 compose 是本地体验配置——仅发布 Web `5173` / API `8000` 且没有 TLS；它还会在 `environment` 中覆盖 `.env` 的数据库默认口令、CORS、本地上传公网地址和 `SEED_DEMO`。正式上线前应先调整为 HTTPS 反向代理入口、独立凭据、正式域名与 `SEED_DEMO=false`，不要直接把示例配置映射到公网。
-- **资源与权限**：查询频率/日预算目前是单进程内存计数，重启会清零，且“日预算”约束的是查询次数而不是模型 token 费用；没有管理员角色、完整账号生命周期与每用户存储配额。开放注册前需要补齐这些能力。
-- **数据与升级**：升级前备份 MySQL；完整恢复还需要同时保护 Qdrant 与对象存储卷。数据库迁移只前滚、不自动回滚，文档入库由持久化任务驱动，失败不会把未完成版本切换为可检索版本。
+- **入口与配置**：本地体验仍用 `docker-compose.full.yml`（Web `5173` / API `8000`、localhost）。面向公网的 v1.1 生产模板是独立的 `docker-compose.prod.yml`：Caddy TLS、仅暴露 80/443、独立随机凭据、真实公网 URL 与 `SEED_DEMO=false`；不要把本地 compose 直接映射到公网。具体步骤见 [v1.1 部署与运维手册](docs/V1_1_OPERATIONS.md)。
+- **资源与权限**：v1.1 生产 profile 已提供持久查询/费用预算、管理员/邀请码、审计、用户存储/文档/任务配额与受限 PDF 解析；本地开发模式默认保持 v1.0 的轻量内存限流和开放注册。当前仍无管理员 Web UI，邀请制 Beta 阶段也不开放未经邀请的自助注册。
+- **数据与升级**：升级前用 `scripts/ops/backup.sh` 做 MySQL + Qdrant + 对象卷的一致性备份，并按手册在隔离环境做恢复演练；数据库迁移只前滚、不自动回滚，文档入库仍由持久化任务驱动。
 
-更详细的验收范围、未实测项与已知限制见 [V1 发布验收记录](docs/V1_RELEASE_ACCEPTANCE.md)。
+1.0 的验收范围与限制见 [V1 发布验收记录](docs/V1_RELEASE_ACCEPTANCE.md)。v1.1 的生产部署、恢复演练和公网验收尚未全部完成，不能把本地自动化测试通过等同于可对公众开放注册。
 
 ## 界面一览
 
@@ -288,7 +288,7 @@ deeprag bench score --workspace data/bench/longbench/<目录>          # 只重�
 | 层 | 技术 |
 |---|---|
 | Agent 编排 | LangGraph 1.x：`StateGraph` + `Command` 声明式路由 |
-| 模型接入 | `langchain-openai` / `init_chat_model`，OpenAI 兼容端点；`src/llm` 统一封装生成、判断、规划、评测模型 |
+| 模型接入 | `langchain-openai` / `init_chat_model`，OpenAI 兼容端点；`src/core/llm/` 统一封装生成、判断、规划、评测模型 |
 | 检索 | BGE-M3 dense + Qdrant 原生 BM25 sparse → 加权 RRF → BGE-Reranker-v2-M3 Cross-Encoder |
 | 文档处理 | PyMuPDF 提取页码/段落块 → 父子分块 → 子块命中、父块上下文展开 |
 | 存储 | MySQL 8.0（元数据/会话/任务）、Qdrant（dense + sparse）、本地磁盘或阿里云 OSS、Redis（可选查询缓存） |
@@ -301,7 +301,7 @@ DeepRAG/
 ├── src/agents/        # CRAG 状态机 + ReAct / Planner + 查询路由
 ├── src/retrieval/     # 混合检索、RRF、嵌入、Cross-Encoder 精排
 ├── src/storage/       # MySQL / Qdrant / 本地对象存储 / OSS / Repository
-├── src/llm/           # 模型网关（生成、判断、规划、评测）
+├── src/core/llm/      # 模型网关（生成、判断、规划、评测）
 ├── src/evaluation/    # golden 消融评测 + LongBench 跑批器
 ├── src/memory/        # 短期记忆治理；长期记忆默认关断
 ├── src/mcp_server/    # MCP stdio server（Claude Code / Cursor）
@@ -315,7 +315,9 @@ DeepRAG/
 
 当前正式版本是 **v1.0.1**（2026-12-24），详见 [CHANGELOG](CHANGELOG.md) 与 [Releases](https://github.com/wzxsdf/DeepRAG/releases)。已落地 CRAG 自纠、混合检索消融、独立 judge 评测、安全加固、独立入库 worker、MCP、`deeprag` CLI 与本地/OSS 对象存储。
 
-下一阶段草案：[v1.1 可公网运营的单机版规划](docs/V1_1_PUBLIC_DEPLOYMENT_PLAN.md)（邀请制公网 Beta 的发布门槛、工作包与验收清单）。
+下一阶段：[v1.1 可公网运营的单机版规划](docs/V1_1_PUBLIC_DEPLOYMENT_PLAN.md)（邀请制公网 Beta 的发布门槛、工作包与验收清单）；生产模板、备份恢复与告警操作见 [v1.1 部署与运维手册](docs/V1_1_OPERATIONS.md)。
+
+v1.1 P0 代码已落地到 `main`（未发布 tag）；本机验证见 [v1.1 实施验收记录](docs/V1_1_ACCEPTANCE.md)，真实域名/TLS、完整恢复演练与生产栈实测仍是发布前待办。
 
 后续优先事项：
 
@@ -332,6 +334,7 @@ DeepRAG/
 - [docs/trials/baseline.md](docs/trials/baseline.md) — golden 基线与治疗组注记
 - [docs/API_REFERENCE.md](docs/API_REFERENCE.md) — API 参考（历史文档；以运行中的 OpenAPI 为准）
 - [docs/V1_1_PUBLIC_DEPLOYMENT_PLAN.md](docs/V1_1_PUBLIC_DEPLOYMENT_PLAN.md) — 下一阶段公网部署规划（草案）
+- [docs/V1_1_OPERATIONS.md](docs/V1_1_OPERATIONS.md) — 生产部署、管理员邀请、配额、备份恢复与告警手册
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 开发约定与提交前检查
 - [README_EN.md](README_EN.md) — English README
 - [docs/](docs/) — 架构、评测、专题文章与验收档案；其中标记为存档的早期设计稿仅作历史参考

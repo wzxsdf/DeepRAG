@@ -7,6 +7,8 @@ import sys
 from collections.abc import Callable
 from importlib.metadata import PackageNotFoundError, version
 
+from src.cli.admin import add_parser as add_admin_parser
+
 
 def _version() -> str:
     try:
@@ -52,6 +54,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     w = sub.add_parser("worker", help="启动独立入库worker(WP-03: 认领indexing_jobs任务, 租约+重试+原子发布)")
     w.set_defaults(func=_run("src.cli.worker"))
+
+    add_admin_parser(sub)
 
     ev = sub.add_parser("eval", help="golden消融评测(检索漏斗 + CRAG + 不可答负样本)")
     ev_sub = ev.add_subparsers(dest="eval_command", metavar="<subcommand>", required=True)

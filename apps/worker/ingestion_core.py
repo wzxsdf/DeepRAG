@@ -44,6 +44,8 @@ async def get_embeddings_siliconflow(texts: List[str], settings: Any = None) -> 
                 raise ValueError(f"Unexpected API response (empty data) at batch {i}")
             for d in data:
                 out[i + d.get("index", 0)] = d["embedding"]
+            from src.security.usage import record_estimated_usage
+            record_estimated_usage("embedding", s.embedding_model, "\n".join(batch))
     if any(e is None for e in out):
         raise ValueError("embedding 部分缺失")
     return out
@@ -153,19 +155,63 @@ async def ensure_object_matches(store: Any, oss_key: str, *, file_size: int | No
 
 async def parse_document_from_oss(version_id: str, oss_key: str, oss_store: Any = None) -> Dict:
     """从OSS解析文档(PyMuPDF, 保留页码+段落块). Docling因Win中文路径编码bug弃用.
-    ponytail: fitz解析是同步CPU密集操作, to_thread包裹避免阻塞事件循环(评审修复20261126).
+    v1.1: 在受限子进程中解析（墙钟超时 + 页数/文本上限；POSIX 另设 CPU/内存 rlimit），
+    防止坏 PDF 耗尽 worker 或解析器异常拖垮整个进程.
     WP-03: oss_store可注入(默认按Settings装配)."""
     from src.core.config import get_settings
     from src.storage.factory import build_object_store
 
-    store = oss_store or build_object_store(get_settings())
+    s = get_settings()
+    store = oss_store or build_object_store(s)
     pdf_data = await store.get(oss_key)
-    texts = await asyncio.to_thread(_extract_pdf_texts, pdf_data)
+    texts = await _extract_pdf_isolated(pdf_data, s)
 
     parsed_content = json.dumps({"texts": texts}, ensure_ascii=False)
     parsed_key = f"parsed/{version_id}/document.json"
     await store.put(parsed_key, parsed_content.encode())
     return {"version_id": version_id, "status": "parsed", "parsed_key": parsed_key}
+
+
+async def _extract_pdf_isolated(pdf_data: bytes, settings: Any) -> List[Dict]:
+    """Run PyMuPDF in a killable child process; never parse untrusted PDF in API/worker process."""
+    import os
+    import sys
+    import tempfile
+
+    fd, path = tempfile.mkstemp(prefix="deeprag_pdf_", suffix=".pdf")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(pdf_data)
+        env = os.environ.copy()
+        env.update({
+            "DEEPRAG_PDF_CPU_SECONDS": str(settings.pdf_parse_cpu_seconds),
+            "DEEPRAG_PDF_MEMORY_MB": str(settings.pdf_parse_memory_mb),
+            "DEEPRAG_PDF_MAX_PAGES": str(settings.pdf_max_pages),
+            "DEEPRAG_PDF_MAX_CHARS": str(settings.pdf_max_text_chars),
+        })
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "apps.worker.pdf_extract", path,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
+        try:
+            out, err = await asyncio.wait_for(
+                proc.communicate(), timeout=max(1, int(settings.pdf_parse_timeout_seconds)))
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.communicate()
+            raise ValueError(
+                f"PDF解析超时(>{settings.pdf_parse_timeout_seconds}s)，已终止隔离进程") from None
+        if proc.returncode != 0:
+            tail = err.decode("utf-8", "replace").strip()[-400:]
+            raise ValueError(f"PDF解析失败(隔离进程, exit={proc.returncode}): {tail}")
+        texts = json.loads(out.decode("utf-8"))
+        if not isinstance(texts, list):
+            raise ValueError("PDF解析输出格式异常")
+        return texts
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 async def _clear_previous_attempt(version_id: str, oss_store: Any, qdrant: Any, chunk_repo) -> None:

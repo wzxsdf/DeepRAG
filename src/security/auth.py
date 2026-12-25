@@ -39,9 +39,12 @@ def verify_password(plain: str, hashed: str) -> bool:
     return _pwd_context.verify(plain, hashed)
 
 
-def create_access_token(user_id: str) -> str:
-    exp = datetime.now(timezone.utc) + timedelta(hours=TOKEN_EXPIRE_HOURS)
-    return jwt.encode({"sub": user_id, "exp": exp}, _jwt_secret(), algorithm=ALGORITHM)
+def create_access_token(user_id: str, token_version: int = 0) -> str:
+    """签发登录 JWT；ver 与 users.token_version 比对，管理员禁用/重置密码后即撤销。"""
+    now = datetime.now(timezone.utc)
+    return jwt.encode({"sub": user_id, "ver": int(token_version or 0), "iat": now,
+                       "exp": now + timedelta(hours=TOKEN_EXPIRE_HOURS)},
+                      _jwt_secret(), algorithm=ALGORITHM)
 
 
 def decode_claims(token: str) -> dict | None:
@@ -85,7 +88,7 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
                             headers={"WWW-Authenticate": "Bearer"})
     user_id = claims["sub"]
 
-    sql = "SELECT id, tenant_id, email, name FROM users WHERE id = %s"
+    sql = "SELECT id, tenant_id, email, name, role, is_active, token_version FROM users WHERE id = %s"
     shared = None
     try:  # lazy import(避免模块级依赖lifespan的装配顺序)
         from src.core.lifespan import get_mysql
@@ -106,5 +109,17 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
             await mysql.close()
     if not row:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "用户不存在")
+    if not row.get("is_active", 1):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "账号已停用")
+    if int(claims.get("ver", 0)) != int(row.get("token_version") or 0):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "会话已失效，请重新登录")
     return {"user_id": row["id"], "tenant_id": row["tenant_id"] or "default",
-            "email": row["email"], "name": row.get("name", "")}
+            "email": row["email"], "name": row.get("name", ""),
+            "role": row.get("role") or "user"}
+
+
+async def require_admin(user: dict = Depends(get_current_user)) -> dict:
+    """管理员依赖：角色每次从数据库读取，修改/停用立即生效。"""
+    if user.get("role") != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "需要管理员权限")
+    return user

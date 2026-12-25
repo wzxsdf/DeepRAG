@@ -60,6 +60,10 @@ class LocalObjectStore:
             raise ValueError(f"对象key越界: {key!r}")
         return path
 
+    def local_path(self, key: str) -> Path:
+        """Validated on-disk path for streaming/FileResponse (never returns bytes)."""
+        return self._resolve(key)
+
     # ---------- ObjectStore协议 ----------
     async def presign_upload(self, key: str, expires: int | None = None) -> PresignedUpload:
         exp = int(time.time()) + (expires or self.expires)

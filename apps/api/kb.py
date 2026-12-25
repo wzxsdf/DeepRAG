@@ -8,8 +8,10 @@ from apps.api.access import ensure_kb_writable
 from apps.api.documents import (
     purge_document,  # ponytail: 复用documents的purge(DRY, 删KB=循环删其下文档)
 )
+from src.core.config import get_settings
 from src.core.lifespan import get_mysql, get_oss, get_qdrant
 from src.security.auth import get_current_user
+from src.security.storage_quota import StorageQuotaExceededError, StorageQuotaService
 from src.storage.mysql import MySQLStore
 from src.storage.oss import OssStore
 from src.storage.qdrant_store import QdrantWriter
@@ -29,6 +31,11 @@ class KbRename(BaseModel):
 @router.post("/kbs")
 async def create_kb(req: KbCreate, user=Depends(get_current_user), mysql: MySQLStore = Depends(get_mysql)):
     """创建知识库. P3: 归属当前用户(私有库)."""
+    if get_settings().app_env.lower() == "production":
+        try:
+            await StorageQuotaService(mysql).ensure_can_create_kb(user["user_id"])
+        except StorageQuotaExceededError as e:
+            raise HTTPException(e.status_code, e.message) from None
     kb_id = str(uuid.uuid4())
     await KBRepository(mysql).create(kb_id, user.get("tenant_id", "default"), req.name, owner_id=user["user_id"])
     return {"id": kb_id, "name": req.name}

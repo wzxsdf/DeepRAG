@@ -24,7 +24,10 @@ async def embed_query(text: str) -> list[float]:
             async with httpx.AsyncClient(timeout=60) as c:
                 r = await c.post(url, headers=headers, json=payload)
             r.raise_for_status()
-            return r.json()["data"][0]["embedding"]
+            embedding = r.json()["data"][0]["embedding"]
+            from src.security.usage import record_estimated_usage
+            record_estimated_usage("embedding", model, text)
+            return embedding
         except Exception:
             if attempt == 2:
                 raise

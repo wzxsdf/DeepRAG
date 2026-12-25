@@ -7,6 +7,7 @@ from langchain_core.language_models import BaseChatModel
 
 from src.core.config import Settings, get_settings
 from src.core.logging import log
+from src.security.usage import ModelUsageCallback
 
 
 class ModelGateway:
@@ -62,8 +63,13 @@ class ModelGateway:
                     kwargs["api_key"] = pcfg.api_key
                 if pcfg.base_url:
                     kwargs["base_url"] = pcfg.base_url
+            callbacks = []
             if self._handler:
-                kwargs["callbacks"] = [self._handler]  # ponytail: bind langfuse trace 到该model所有调用
+                callbacks.append(self._handler)  # ponytail: bind langfuse trace 到该model所有调用
+            # v1.1: 当前查询上下文有 collector 时记录每次模型调用的 token/估算费用；
+            # 其他调用（CLI/评测）没有 collector，回调是廉价 no-op.
+            callbacks.append(ModelUsageCallback(purpose, model_str.split(":", 1)[-1]))
+            kwargs["callbacks"] = callbacks
             self._cache[purpose] = init_chat_model(model_str, **kwargs)
             log.info("model_gateway init", purpose=purpose, model=model_str, langfuse=bool(self._handler))
         return self._cache[purpose]

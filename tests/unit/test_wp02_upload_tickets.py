@@ -353,7 +353,7 @@ async def test_migration_001_applies_and_records():
 
     m = FakeMigrationMySQL(tables_exist=False)
     done = await apply_pending_migrations(m)
-    assert done == ["001", "002", "003", "004"], "迁移按序应用(001票据+002租约列+003metadata+004缓存世代)"
+    assert done == ["001", "002", "003", "004", "005"], "迁移按序应用(含v1.1身份/审计/配额表)"
     assert any("CREATE TABLE upload_tickets" in s for s in m.executes)
     assert any("ALTER TABLE indexing_jobs ADD COLUMN lease_expires_at" in s for s in m.executes)
     # 幂等: 第二次跳过(已记录)
@@ -368,7 +368,7 @@ async def test_migration_001_skips_existing_table():
 
     m = FakeMigrationMySQL(tables_exist=True)
     done = await apply_pending_migrations(m)
-    assert done == ["001", "002", "003", "004"]
+    assert done == ["001", "002", "003", "004", "005"]
     assert not any("CREATE TABLE upload_tickets" in s for s in m.executes)
 
 

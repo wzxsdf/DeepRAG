@@ -1,0 +1,175 @@
+# DeepRAG v1.1 部署与运维手册
+
+> 适用：`docker-compose.prod.yml` 的单机邀请制公网 Beta。首次上线前请阅读
+> [v1.1 规划](V1_1_PUBLIC_DEPLOYMENT_PLAN.md)；本手册中的“建议值”需在真实服务器验收时确认。
+
+## 1. 本地开发不受影响
+
+`docker-compose.full.yml`、`.env.example` 与 `README.md` 的本地流程保持不变（新注册/改密
+最少 8 位，已有账号登录不受影响）。`APP_ENV` 默认是 `development`，不会启用生产模板的
+TLS、邀请码、费用预算硬门槛或管理员 bootstrap；本地仍可开放注册、灌演示数据、用 localhost
+启动。生产校验只在显式 `APP_ENV=production` 时生效。
+
+## 2. 首次生产部署
+
+前置：一台 Linux 服务器，公网域名 A/AAAA 记录指向它；安全组/防火墙只放行 SSH 和 80/443。
+安装 Docker Engine 与 Compose v2，并给仓库目录留足磁盘。
+
+```bash
+git clone https://github.com/wzxsdf/DeepRAG && cd DeepRAG
+cp .env.production.example .env.production
+chmod 600 .env.production
+```
+
+编辑 `.env.production`：
+
+- `DEEP_RAG_DOMAIN`、`PUBLIC_BASE_URL`、`API_CORS_ORIGINS` 指向真实 HTTPS 域名；`ACME_EMAIL` 能收证书通知。
+- 用密码管理器/`openssl rand -base64 36` 生成 `JWT_SECRET`、`MYSQL_PASSWORD`、`MYSQL_ROOT_PASSWORD`、`REDIS_PASSWORD`、`QDRANT_API_KEY`。示例中的 `replace-*` 占位值会被生产启动校验拒绝。
+- 填真实模型端点/密钥与 `USAGE_PRICE_TABLE_JSON`（单位是“微元/百万 token”）；按预算调整 `QUERY_MONTHLY_COST_BUDGET_MICROS` / `GLOBAL_MONTHLY_COST_BUDGET_MICROS`。
+- `DEEPRAG_API_IMAGE` / `DEEPRAG_WEB_IMAGE` 填要发布的镜像（建议带版本 tag 或 registry digest）。打了 `v*` tag 时 `.github/workflows/release-images.yml` 会构建并推送到 GHCR；试点测试也可先由本地 `docker build` 生成同仓库名的镜像再填 tag。
+
+启动：
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d
+docker compose --env-file .env.production -f docker-compose.prod.yml ps
+curl -fsS https://rag.example.com/health/ready
+```
+
+入口链路：Caddy 接收 80/443 并自动申请/续期证书，`/api/*` 与健康/文档路径直连 API，其余静态资源
+交给 Web nginx。API/Web/MySQL/Redis/Qdrant 端口都不发布到宿主机公网。Caddy 覆盖/追加
+`X-Forwarded-For`；只有生产模板设置 `TRUST_PROXY_HEADERS=true`，因此限流才能取到真实客户端 IP。
+**不要把 API 端口重新暴露给公网**：此开关依赖“只有可信代理能直连 API”的网络边界。
+
+应用启动会校验生产配置：默认数据库口令、localhost 公网地址、开放注册、演示数据、无费用预算
+或无价格表都会拒绝启动。
+
+## 3. 创建管理员与邀请用户
+
+容器内一次性 bootstrap（`--password` 省略时随机生成，只打印一次）：
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml exec api \
+  deeprag admin bootstrap --email ops@example.com
+```
+
+管理员 API 均为 `/api/v1/admin/*`，普通用户返回 403。先登录取 Token，再发邀请码（明文只在创建时返回一次）：
+
+```bash
+TOKEN=$(curl -s -X POST https://rag.example.com/api/v1/auth/login \
+  -H 'Content-Type: application/json' -d '{"email":"ops@example.com","password":"<管理密码>"}' \
+  | python -c "import sys,json;print(json.load(sys.stdin)['token'])")
+
+curl -s -X POST https://rag.example.com/api/v1/admin/invites \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"email":"friend@example.com","expires_in_hours":24,"max_uses":1}'
+```
+
+被邀请人调用 `/api/v1/auth/register` 时在 body 增加 `"invite_code":"<返回的 code>"`。生产默认
+`REGISTRATION_MODE=invite`；`closed` 可停止新注册。管理员接口还支持：
+
+- `GET/PATCH /admin/users/{id}`：列出/启禁用/改角色；不能停用或降级最后一个活跃管理员。
+- `POST /admin/users/{id}/reset-password`：撤销旧 JWT/MCP 令牌；不带新密码时返回一次性临时密码。
+- `GET/PUT /admin/users/{id}/quota`：查看用量/覆盖 `updates_per_minute,daily_queries,monthly_queries,monthly_tokens,monthly_cost_micros,max_storage_bytes,max_documents,max_kbs,max_pending_jobs`；PUT 中省略保留，`null` 恢复默认，`0` 表示停用该上限。
+- `DELETE /admin/invites/{id}`、`GET /admin/audit`、`GET /admin/observability`。
+
+## 4. 配额与成本行为
+
+- 本地 `APP_ENV=development` 仍使用 v1.0 的进程内查询次数限流；`production` 改用 MySQL
+  `quota_counters` + `usage_ledger`。服务重启不丢计数，多请求通过事务预扣/结算。
+- 查询开始按 `QUERY_RESERVE_TOKENS` / `QUERY_RESERVE_COST_MICROS` 预扣，结束按实际
+  LLM（流式按供应方 usage 的合理性校验，异常时保守估算）与 Embedding/Rerank 估算结算。
+  请求异常且没有采集到事件时保留预扣，避免超支；结算失败只告警，不回滚已经给出的答案。
+- 费用以“微元”为单位（`1_000_000 = ¥1`）。`USAGE_PRICE_TABLE_JSON` 的精确模型名或 `*` 兜底价生效；模型名不在表中时费用按 0 记录，因此请配置 `*` 并定期核对供应商账单。
+- 入库 worker 的 Embedding 用量记入知识库 owner 的账本；它不占用查询预扣，但会消耗用户月度
+  token/费用预算，影响后续问答。
+- 用户存储/文档/待处理任务配额在 `production` 生效，presign 与 confirm 都检查；confirm 用
+  每用户 MySQL 命名锁串行化检查与建档，避免并发确认穿透文档/存储上限。知识库数在创建时检查。
+- 全局磁盘水位到达 `LOCAL_DISK_HIGH_WATERMARK_PERCENT`（默认 90%）时新上传预签/确认返回 507；
+  已入库数据仍可读。
+
+## 5. 备份、恢复与升级
+
+`scripts/ops/backup.sh` 会短暂停止 `caddy api worker`，保证三份数据处于同一静止点：
+MySQL 逻辑备份、Qdrant 原生快照、对象卷 tar。它不会自动恢复服务以外的任何东西；执行机需有
+Docker Compose v2、`sha256sum`、`tar`。
+
+```bash
+# 每日备份；BACKUP_DIR 按需改到独立磁盘
+BACKUP_DIR=/var/backups/deeprag bash scripts/ops/backup.sh
+
+# 生产建议：GPG 公钥已导入后加密，再通过自写 wrapper 复制到远端（wrapper 接收归档路径为 $1）
+BACKUP_DIR=/var/backups/deeprag \
+BACKUP_ENCRYPTION_RECIPIENT=ops@example.com \
+BACKUP_OFFSITE_CMD=/usr/local/sbin/deeprag-offsite \
+BACKUP_REQUIRE_OFFSITE=1 \
+bash scripts/ops/backup.sh
+```
+
+成功后写入 `$BACKUP_DIR/last_success.json`；保留天数由 `BACKUP_RETENTION_DAYS` 控制。
+备份不含 `.env.production`/证书私钥（将密钥放入独立密码管理器）；Redis 是可选缓存，不备份，
+恢复时清空即可。Caddy 的 `caddy_data` 证书卷可按需由 ACME 自动重签。
+
+恢复**会覆盖当前数据**，只在确认要回滚时使用：
+
+```bash
+RESTORE_CONFIRM=YES bash scripts/ops/restore.sh /var/backups/deeprag/<timestamp>.tar.gz[.gpg]
+```
+
+脚本先校验 `SHA256SUMS`，依次恢复 MySQL（含 DROP/CREATE 表的 dump）、Qdrant 快照上传、
+对象卷、清 Redis，再启动服务并等待 `/health/ready`。恢复到一个全新服务器前要先准备同样的
+`.env.production`、镜像与 Compose 项目名；恢复后必须跑“登录 → 知识库列表 → 引用/原文 →
+worker 入库新文档”验收并记录 RPO/RTO 实测值。当前 RPO≤24h / RTO≤2h 是建议目标，不是已实测保证。
+
+升级：
+
+```bash
+# 1) 先做一致性备份并确认 last_success.json 与异机副本
+BACKUP_DIR=/var/backups/deeprag bash scripts/ops/backup.sh
+# 2) 拉取新镜像版本并改 .env.production 的 image tag/digest
+docker compose --env-file .env.production -f docker-compose.prod.yml pull api worker web
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d
+# 3) 查看 API ready/迁移日志并跑关键链路
+curl -fsS https://rag.example.com/health/ready
+```
+
+迁移只前滚不自动回滚；如新版本失败，先保留日志/数据，优先回滚镜像后前滚修复 schema，必要时
+用备份恢复整库（会丢失备份时间点后的数据）。升级窗口与回滚决定由运维负责人记录。
+
+## 6. 监控与告警
+
+管理员可读 `GET /api/v1/admin/observability`（需管理员 JWT），返回队列状态、最老任务年龄、
+最近一小时失败数、过期租约、全局月费用、磁盘/备份状态与 `alerts` 列表。普通用户无权访问。
+
+周期检查可在 API 镜像内运行（不发布额外端口；备份目录以只读方式带入）：
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml \
+  run --rm --no-deps -T -v /var/backups/deeprag:/backups:ro \
+  api python -m src.ops.alert_check
+```
+
+退出码：`0` 正常、`1` 有告警（打印文本；若 `OPS_ALERT_WEBHOOK_URL` 非空会 POST 通用 JSON）、
+`2` 告警已产生但 webhook 投递失败。Webhook payload 含 `text`、`alerts`、`metrics`，可按所用
+通知服务做一层转发。建议 cron 每 5 分钟执行，备份每天执行。告警项包括：队列最老任务年龄、
+最近一小时失败任务、过期运行租约、磁盘水位、全站月费用达到 80%、备份缺失/过期。
+
+日志由 Docker `json-file` 限制为每服务 10MB × 5 个；请同时将日志转发到宿主机/集中系统。
+`request_id`、`user_id` 与状态会出现在日志中，但不要打开 provider 原始请求正文日志。
+
+## 7. 运维处置速查
+
+| 现象 | 先做什么 | 止损/恢复 |
+|---|---|---|
+| `/health/ready` 503 | 读 API/MySQL/Qdrant/对象卷日志 | 依赖恢复后会自动 ready；确认磁盘/凭据/容器状态，不盲目重启循环 |
+| 入库队列积压 | 看 `/admin/observability` 最老年龄与失败数 | worker 崩溃就重启；坏 PDF 看任务 error；临时提高 worker 并发前先核对资源 |
+| 全局费用到 80% | 看账本与供应商用量 | 调低用户额度或暂停非必要用户；不删除用量证据；费用硬顶会阻止新查询 |
+| 存储水位告警 | 释放旧上传/备份，确认 no orphan | 90% 后新上传被拒；已入库仍可读；不要把阈值设为 0 |
+| 用户疑似滥用 | 管理员停用该账号（立即撤销 JWT/MCP） | 保留审计日志；必要时取消/清理其待处理任务；按事件流程通报 |
+| 备份失败/过期 | 看 backup 输出与 `last_success.json` | 修复后立即补备份；RPO 已不满足；不要在没有备份时升级 |
+
+## 8. 当前边界
+
+- 单节点、单默认租户、个人私有知识库；无团队共享、无 HA/多副本。
+- 本版本管理员 UI 尚未实现，管理操作通过 `/admin/*` API 与 `deeprag admin bootstrap`；自助注册/邮箱找回/内容审核仍是 M2。
+- 未知模型价格不会自动推断；备份脚本、告警与生产 Compose 需要真实 Linux 服务器/域名做最终验收。未经实测的数字（RPO/RTO、真实公网吞吐）不得写进发布说明当作已达成指标。

@@ -53,12 +53,17 @@ async def resolve_token_user_async(token: str | None, mysql: Any | None = None) 
         mysql = MySQLStore(cfg=get_settings().mysql_cfg)
         await mysql.connect()
     try:
-        row = await mysql.fetchrow("SELECT tenant_id, mcp_token_hash FROM users WHERE id=%s", user_id)
+        row = await mysql.fetchrow(
+            "SELECT tenant_id, mcp_token_hash, is_active, token_version FROM users WHERE id=%s", user_id)
     finally:
         if own_pool:
             await mysql.close()
     if not row:
         raise McpAuthError("token对应用户不存在")
+    if not row.get("is_active", 1):
+        raise McpAuthError("账号已停用")
+    if int(claims.get("ver", 0)) != int(row.get("token_version") or 0):
+        raise McpAuthError("登录会话已失效，请重新生成 MCP 接入令牌或重新登录")
     if claims.get("typ") == MCP_TOKEN_TYPE:
         stored = row.get("mcp_token_hash") or ""
         if not stored or not hmac.compare_digest(stored, hash_mcp_token(token or "")):

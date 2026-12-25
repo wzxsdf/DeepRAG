@@ -70,8 +70,17 @@ class Settings(BaseSettings):
     # --- API ---
     api_host: str = "0.0.0.0"
     api_port: int = 8000
+    # 运行环境：development 保留本地开放体验；production 强制邀请制/无演示数据/无默认口令.
+    # v1.1: 生产模板显式设置 APP_ENV=production；不要把生产策略变成本地开发的前置条件.
+    app_env: str = "development"
     # CORS允许来源(逗号分隔; 原写死localhost于main.py, 部署到其他域名必须改代码)
     api_cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
+    # 对外站点根 URL（如 https://rag.example.com）: 本地签名上传/预览 URL 以它为准;
+    # 留空则回退 local_storage_base_url（本地 v1.0 行为不变）。
+    public_base_url: str = ""
+    # API 只经受信任反向代理暴露时开启: 从 X-Forwarded-For 取真实客户端 IP。
+    # 本地开发 API 可能直接暴露到 localhost, 默认关闭, 防止客户端伪造转发头绕过限流。
+    trust_proxy_headers: bool = False
 
     # --- 对象存储(20261204: 新增local后端, 拆掉阿里云OSS硬依赖) ---
     # oss=阿里云OSS(原唯一选项) | local=本地磁盘(零云账号可跑; 预签名语义由API自托管的签名路由承接)
@@ -88,6 +97,12 @@ class Settings(BaseSettings):
     upload_ticket_ttl_minutes: int = 60
     # WP-02: 过期票据/孤儿对象清理循环间隔秒(0=关闭清理)
     upload_cleanup_interval_seconds: int = 600
+    # --- v1.1 每用户资源配额默认值（0=不启用该上限；管理员可按用户覆盖）---
+    user_storage_limit_mb: int = 2048
+    user_document_limit: int = 200
+    user_kb_limit: int = 50
+    user_pending_job_limit: int = 10
+    local_disk_high_watermark_percent: int = 90
 
     # --- WP-03: 独立入库worker(python -m apps.worker.runner / deeprag worker) ---
     # 任务租约秒: worker认领后持续heartbeat续租; 进程崩溃后超过该时长的RUNNING任务可被重新认领
@@ -96,12 +111,21 @@ class Settings(BaseSettings):
     worker_heartbeat_seconds: int = 60
     # 无任务时的轮询间隔秒
     worker_poll_interval_seconds: int = 2
+    # v1.1: worker并发槽位数（默认1保持旧语义；生产模板可配2+，需同时限制每用户占用）.
+    worker_concurrency: int = 1
+    worker_max_running_per_user: int = 1
     # 单任务最大尝试次数(含首次): 超过则version/job置FAILED, 需owner手动重试
     job_max_attempts: int = 3
     # 重试退避基数秒(指数: base * 2^(attempts-1), 上限1小时)
     job_backoff_base_seconds: int = 5
     # 单文档切块数上限(防坏文档无限切块占用租约/烧embedding预算; 超限任务失败并给可读error)
     worker_max_chunks: int = 5000
+    # v1.1: PDF解析隔离进程的硬边界（父进程超时杀子进程；POSIX 子进程另设 CPU/内存 rlimit）.
+    pdf_parse_timeout_seconds: int = 30
+    pdf_parse_cpu_seconds: int = 30
+    pdf_parse_memory_mb: int = 1024
+    pdf_max_pages: int = 500
+    pdf_max_text_chars: int = 2_000_000
     # FIX-02: 迁移锁等待秒(init-db/API lifespan; 另一副本持锁时等待, 超时fail-fast拒绝带旧schema启动)
     migration_lock_timeout_seconds: int = 60
 
@@ -116,6 +140,26 @@ class Settings(BaseSettings):
     query_daily_budget: int = 500
     # 单次查询端到端总时限秒(含全部图节点; 流式超时以error事件收尾), 0=不限
     query_deadline_seconds: int = 120
+    # --- v1.1 持久配额/成本账本 ---
+    # 每用户默认的月请求数/token/费用上限（0=不启用对应上限；管理员可逐用户覆盖）.
+    query_monthly_budget: int = 0
+    query_monthly_tokens_budget: int = 0
+    query_monthly_cost_budget_micros: int = 0
+    # 全站月费用硬上限（0=不启用）. 微元: 1_000_000 = ¥1.
+    global_monthly_cost_budget_micros: int = 0
+    # 查询开始时预扣的 token/费用预算，结束后按实际用量多退少补；异常时保留预扣防止超支.
+    query_reserve_tokens: int = 20000
+    query_reserve_cost_micros: int = 500000
+    # 模型单价表: {模型名或"*": {"input_micros_per_million": ..., "output_micros_per_million": ...}}
+    # 未配置价格时仍记录 token，费用按 0 计；生产 profile 要求显式配置费用上限和价格表.
+    usage_price_table_json: str = ""
+    # --- v1.1 运维告警（scripts/ops/alert_check.py）---
+    ops_backup_dir: str = "backups"
+    ops_alert_webhook_url: str = ""
+    ops_alert_pending_age_seconds: int = 1800
+    ops_alert_failed_jobs_last_hour: int = 5
+    ops_alert_disk_percent: int = 85
+    ops_alert_backup_max_age_hours: int = 36
 
     # --- 演示语料(20261204: 首启自动灌入golden语料到default库, 让用户上传前就能看到CRAG全过程) ---
     seed_demo: bool = False
@@ -127,6 +171,10 @@ class Settings(BaseSettings):
     auth_login_max_fails: int = 5          # 窗口内同一(邮箱,IP)最大失败次数, 超限429
     auth_login_window_seconds: int = 300   # 失败计数窗口秒
     auth_register_max_per_hour: int = 20   # 同一IP每小时最大注册数
+    auth_min_password_length: int = 8      # v1.1 新注册/设置密码的最短长度；老账号登录不受影响
+    # v1.1 准入模式: open=本地开发兼容的开放注册; invite=必须邀请码; closed=禁止自助注册.
+    # production 启动校验拒绝 open；本地默认保持 open，不要求邀请码或额外服务。
+    registration_mode: str = "open"
     # MCP接入令牌有效期天(20261206): 登录JWT只活24h, 照原方式配MCP第二天必auth_error; 单独签发长效令牌
     mcp_token_expire_days: int = 90
 

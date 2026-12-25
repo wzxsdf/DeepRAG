@@ -51,7 +51,8 @@ class IngestionWorker:
         from src.storage.repositories import IndexingJobRepository
         mysql = await self._db()
         return await IndexingJobRepository(mysql).claim_next(
-            self.worker_id, self.settings.worker_lease_seconds)
+            self.worker_id, self.settings.worker_lease_seconds,
+            max_running_per_user=getattr(self.settings, "worker_max_running_per_user", 0))
 
     async def _ensure_lease(self, job_id: str) -> None:
         """fencing: 续租失败(0行)=已被接管 → 中止. 每个重阶段开始前调用."""
@@ -66,7 +67,8 @@ class IngestionWorker:
         FIX-04: 带出file_size/sha256 — worker解析前对确认区对象重验(确认后被覆盖的内容在此拒绝)."""
         mysql = await self._db()
         r = await mysql.fetchrow(
-            "SELECT v.oss_key, v.file_size, v.sha256, v.document_id, d.kb_id, d.deleted_at, k.tenant_id "
+            "SELECT v.oss_key, v.file_size, v.sha256, v.document_id, d.kb_id, d.deleted_at, "
+            "k.tenant_id, k.owner_id "
             "FROM document_versions v "
             "JOIN documents d ON d.id=v.document_id "
             "LEFT JOIN knowledge_bases k ON k.id=d.kb_id "
@@ -158,6 +160,11 @@ class IngestionWorker:
         stop = asyncio.Event()
         lease_lost = asyncio.Event()
         hb = asyncio.create_task(self._heartbeat_loop(job_id, stop, lease_lost))
+        usage_token = None
+        usage_collector = None
+        if ctx.get("owner_id"):
+            from src.security.usage import begin_usage_collection
+            usage_collector, usage_token = begin_usage_collection(ctx["owner_id"], job_id)
         try:
             await self._ensure_lease(job_id)
             await versions.update_status(version_id, "PARSING")
@@ -217,6 +224,18 @@ class IngestionWorker:
         finally:
             stop.set()
             hb.cancel()
+            if usage_collector is not None:
+                try:
+                    from src.core.logging import log
+                    from src.security.quotas import QuotaService
+                    from src.security.usage import end_usage_collection
+                    await QuotaService(mysql).record_usage(
+                        ctx["owner_id"], job_id, usage_collector.events)
+                except Exception as e:
+                    log.warning("worker_usage_record_failed", job_id=job_id,
+                                error=type(e).__name__, msg=str(e)[:160])
+                finally:
+                    end_usage_collection(usage_token)
 
     async def _publish_success(self, job_id: str, version_id: str, document_id: str) -> str:
         """FIX-03 fenced原子发布: 单事务内先SELECT...FOR UPDATE证明发布权(job行存在+归属本worker
@@ -290,20 +309,33 @@ class IngestionWorker:
 
     async def run_forever(self):
         from src.core.logging import log
+        slots = max(1, min(8, int(getattr(self.settings, "worker_concurrency", 1) or 1)))
         log.info("worker_started", worker=self.worker_id,
                  poll_interval=self.settings.worker_poll_interval_seconds,
                  lease=self.settings.worker_lease_seconds, max_attempts=self.settings.job_max_attempts)
-        while True:
-            try:
-                progressed = await self.run_once()
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:  # 认领/记账层异常不退出(下一轮再试)
-                log.warning("worker_loop_error", worker=self.worker_id,
-                            error=type(e).__name__, msg=str(e))
-                progressed = False
-            if not progressed:
-                await asyncio.sleep(self.settings.worker_poll_interval_seconds)
+        await self._db()  # initialize pool once before concurrent slots share self._mysql
+
+        async def slot():
+            while True:
+                try:
+                    progressed = await self.run_once()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # 认领/记账层异常不退出(下一轮再试)
+                    log.warning("worker_loop_error", worker=self.worker_id,
+                                error=type(e).__name__, msg=str(e))
+                    progressed = False
+                if not progressed:
+                    await asyncio.sleep(self.settings.worker_poll_interval_seconds)
+
+        tasks = [asyncio.create_task(slot(), name=f"ingestion-slot-{i}") for i in range(slots)]
+        try:
+            await asyncio.gather(*tasks)
+        except asyncio.CancelledError:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
 
 def main():

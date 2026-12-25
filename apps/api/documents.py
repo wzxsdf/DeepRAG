@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from apps.api.access import ensure_kb_readable, ensure_kb_writable
 from src.core.lifespan import get_mysql, get_oss, get_qdrant
 from src.security.auth import get_current_user
+from src.security.storage_quota import StorageQuotaExceededError, StorageQuotaService
 from src.storage.mysql import MySQLStore
 from src.storage.oss import OssStore
 from src.storage.qdrant_store import QdrantWriter
@@ -117,6 +118,13 @@ async def presign_upload(req: PresignRequest, user: dict = Depends(get_current_u
     kb = ensure_kb_writable(await KBRepository(mysql).get(req.kb_id), user["user_id"])
     if kb.status in ("DELETING", "DELETED"):
         raise HTTPException(409, "知识库正在删除或已删除, 无法上传")
+    if s.app_env.lower() == "production":
+        svc = StorageQuotaService(mysql)
+        try:
+            async with svc.user_lock(user["user_id"]):
+                await svc.ensure_can_upload(user["user_id"], req.file_size)
+        except StorageQuotaExceededError as e:
+            raise HTTPException(e.status_code, e.message, headers={"Retry-After": "60"}) from None
     # ponytail: 对象key仅ASCII(upload_id+固定.pdf), 规避中文文件名presigned PUT时URL重编码与签名失配(403)
     upload_id = str(uuid.uuid4())
     oss_key = f"raw/{upload_id}/{upload_id}.pdf"
@@ -133,6 +141,25 @@ async def confirm_upload(req: ConfirmUploadRequest,
                          user=Depends(get_current_user),
                          mysql: MySQLStore = Depends(get_mysql),
                          oss: OssStore = Depends(get_oss)) -> DocumentResponse:
+    """v1.1: per-user lock + storage/document/pending-job quota covers check→confirm atomic."""
+    from src.core.config import get_settings
+    if get_settings().app_env.lower() != "production":
+        return await _confirm_upload_impl(req, user, mysql, oss)
+    svc = StorageQuotaService(mysql)
+    try:
+        async with svc.user_lock(user["user_id"]):
+            ticket = await UploadTicketRepository(mysql).get(req.upload_id)
+            if ticket and ticket["user_id"] == user["user_id"] and ticket["status"] == "PENDING":
+                await svc.ensure_can_upload(user["user_id"], ticket["file_size"], confirm=True)
+            return await _confirm_upload_impl(req, user, mysql, oss)
+    except StorageQuotaExceededError as e:
+        raise HTTPException(e.status_code, e.message, headers={"Retry-After": "60"}) from None
+
+
+async def _confirm_upload_impl(req: ConfirmUploadRequest,
+                               user=Depends(get_current_user),
+                               mysql: MySQLStore = Depends(get_mysql),
+                               oss: OssStore = Depends(get_oss)) -> DocumentResponse:
     """确认上传,触发入库(WP-02/FIX-04): 凭票据校验归属/过期→KB可写(WP-01: 公共库403/并发删除409)→
     对象存在/实际大小/SHA-256/PDF魔数→把已验证字节复制到确认区(不在presign路径上, 客户端无法再改)→
     单事务原子确认(票据CONFIRMED+document/version/job三行同生共死, 幂等重放返回已提交结果).

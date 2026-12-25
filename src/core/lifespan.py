@@ -50,6 +50,66 @@ def _ensure_jwt_secret(s: Settings):
             "(生成: python -c \"import secrets; print(secrets.token_urlsafe(48))\")")
 
 
+_INSECURE_JWT_SECRETS = {"deeprag-dev-secret-change-in-prod", "secret", "changeme", "dev"}
+_INSECURE_DB_PASSWORDS = {"", "deeprag_dev", "root", "password", "changeme", "mysql"}
+
+
+def _validate_production_settings(s: Settings):
+    """v1.1 生产 profile 的 fail-fast 校验；本地 development 路径保持 v1.0 行为。
+
+    生产模板必须显式设置 APP_ENV=production。这里拒绝把示例口令、localhost 回调地址、
+    开放注册和演示数据带进公网环境；错误只说明配置名，不回显密钥值。
+    """
+    from urllib.parse import urlparse
+
+    env = (s.app_env or "development").strip().lower()
+    if env not in {"development", "production"}:
+        raise RuntimeError("APP_ENV 只支持 development 或 production")
+    if env != "production":
+        return
+    placeholder_markers = ("replace", "changeme", "change-me", "placeholder", "example")
+    def looks_placeholder(value: str) -> bool:
+        low = (value or "").lower()
+        return not low or any(m in low for m in placeholder_markers)
+    if (len(s.jwt_secret or "") < 32 or s.jwt_secret.lower() in _INSECURE_JWT_SECRETS
+            or looks_placeholder(s.jwt_secret)):
+        raise RuntimeError("生产环境要求至少 32 字符的随机 JWT_SECRET，拒绝示例/弱密钥启动")
+    if not s.public_base_url:
+        raise RuntimeError("生产环境必须设置 PUBLIC_BASE_URL（如 https://rag.example.com）")
+    parsed = urlparse(s.public_base_url)
+    if (parsed.scheme != "https" or not parsed.hostname
+            or parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+            or parsed.query or parsed.fragment or parsed.path not in {"", "/"}):
+        raise RuntimeError("生产环境 PUBLIC_BASE_URL 必须是无路径的 https 公网根地址")
+    if s.seed_demo:
+        raise RuntimeError("生产环境禁止 SEED_DEMO=true（演示库面向所有登录用户只读可见）")
+    if (s.registration_mode or "open").lower() not in {"invite", "closed"}:
+        raise RuntimeError("生产环境 REGISTRATION_MODE 只能是 invite 或 closed")
+    if (s.mysql_password.lower() in _INSECURE_DB_PASSWORDS or len(s.mysql_password) < 12
+            or looks_placeholder(s.mysql_password)):
+        raise RuntimeError("生产环境 MYSQL_PASSWORD 必须是长度至少 12 的非默认随机密码")
+    if len(s.redis_password or "") < 12 or looks_placeholder(s.redis_password):
+        raise RuntimeError("生产环境 REDIS_PASSWORD 必须是长度至少 12 的非默认随机密码")
+    if len(s.qdrant_api_key or "") < 12 or looks_placeholder(s.qdrant_api_key):
+        raise RuntimeError("生产环境 QDRANT_API_KEY 必须是长度至少 12 的非占位随机密钥")
+    origins = [o.strip() for o in s.api_cors_origins.split(",") if o.strip()]
+    if any("localhost" in o or "127.0.0.1" in o or o == "*" for o in origins):
+        raise RuntimeError("生产环境 API_CORS_ORIGINS 不能包含 localhost 或通配符")
+    if s.storage_backend == "local":
+        base = s.public_base_url.rstrip("/")
+        if not base:
+            raise RuntimeError("本地对象后端在生产环境需要 PUBLIC_BASE_URL 生成上传/预览地址")
+    if s.query_monthly_cost_budget_micros <= 0 or s.global_monthly_cost_budget_micros <= 0:
+        raise RuntimeError("生产环境必须设置正的用户月费用额度与全站月费用上限（QUERY_MONTHLY_COST_BUDGET_MICROS / GLOBAL_MONTHLY_COST_BUDGET_MICROS）")
+    try:
+        import json
+        prices = json.loads(s.usage_price_table_json or "")
+    except (ValueError, TypeError):
+        prices = None
+    if not isinstance(prices, dict) or not prices:
+        raise RuntimeError("生产环境必须配置 USAGE_PRICE_TABLE_JSON 模型价格表，费用预算才能生效")
+
+
 _KNOWN_ENV_EXTRA = {"MYSQL_DATABASE", "MYSQL_DB", "DEEPRAG_ENV_FILE", "DEEPRAG_MCP_TOKEN"}  # 别名/子命令用键(字段名之外合法)
 
 
@@ -61,7 +121,7 @@ def _warn_unknown_env():
     from src.core.logging import log
     prefixes = ("MYSQL_", "REDIS_", "QDRANT_", "OSS_", "LOCAL_", "STORAGE_", "LITELLM_", "EMBEDDING_",
                 "TAVILY_", "CHAT_", "API_", "JWT_", "MCP_", "AUTH_", "SEED_", "QUERY_", "WORKER_",
-                "JOB_", "UPLOAD_", "DEEPRAG_", "MEMORY_", "LONGBENCH_")
+                "JOB_", "UPLOAD_", "DEEPRAG_", "MEMORY_", "LONGBENCH_", "APP_", "TRUST_")
     known = {f.upper() for f in Settings.model_fields} | _KNOWN_ENV_EXTRA
     unknown = sorted(k for k in os.environ
                      if k.startswith(prefixes) and k not in known and not k.endswith("_FILE"))
@@ -75,6 +135,7 @@ async def lifespan(app: FastAPI):
     # ponytail: 启动建共享resources(mysql建池一次); 停止关池
     s = get_settings()
     _ensure_jwt_secret(s)
+    _validate_production_settings(s)
     _warn_unknown_env()  # WP-08: 配置拼写错误可发现
     mysql = MySQLStore(cfg=s.mysql_cfg)
     await mysql.connect()

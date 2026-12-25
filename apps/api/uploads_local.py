@@ -4,6 +4,7 @@
 # key白名单校验(raw/parsed/chunks/parent_chunks前缀, 防路径穿越), 单文件大小可配上限。
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from starlette.responses import FileResponse
 
 from src.core.config import get_settings
 from src.core.lifespan import get_oss
@@ -81,9 +82,17 @@ async def get_local_object(key: str, request: Request, store=Depends(get_oss)):
     if not object_key_allowed(key):
         raise HTTPException(400, "对象key非法")
     _verify_request_sig("GET", key, request)
+    suffix = "." + key.rsplit(".", 1)[-1].lower() if "." in key else ""
+    media_type = _MEDIA_TYPES.get(suffix, "application/octet-stream")
+    from src.storage.local_store import LocalObjectStore
+    if isinstance(store, LocalObjectStore):
+        path = store.local_path(key)
+        if not path.is_file():
+            raise HTTPException(404, "对象不存在")
+        # v1.1: stream from disk with HTTP Range (PDF viewers need byte ranges); never load whole PDF.
+        return FileResponse(path, media_type=media_type)
     try:
         data = await store.get(key)
     except FileNotFoundError:
-        raise HTTPException(404, "对象不存在")
-    suffix = "." + key.rsplit(".", 1)[-1].lower() if "." in key else ""
-    return Response(content=data, media_type=_MEDIA_TYPES.get(suffix, "application/octet-stream"))
+        raise HTTPException(404, "对象不存在") from None
+    return Response(content=data, media_type=media_type)

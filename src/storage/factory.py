@@ -13,7 +13,7 @@ def build_object_store(settings: Settings) -> ObjectStore:
         from .local_store import LocalObjectStore
         # ponytail: 相对目录以DEEPRAG_ENV_FILE所在目录为基准(未配置则相对CWD) — MCP从任意目录启动落同一位置
         return LocalObjectStore(base_dir=str(resolve_path(settings.local_storage_dir)),
-                                base_url=settings.local_storage_base_url,
+                                base_url=settings.public_base_url.rstrip("/") or settings.local_storage_base_url,
                                 secret=settings.jwt_secret)
     from .oss import OssStore
     return OssStore(cfg=settings.oss_cfg)

@@ -16,7 +16,7 @@ from src.core.lifespan import (
     get_qdrant,
 )
 from src.core.logging import log
-from src.security.auth import get_current_user
+from src.security.auth import get_current_user, require_admin
 from src.storage.mysql import MySQLStore
 from src.storage.oss import OssStore
 from src.storage.qdrant_store import QdrantWriter
@@ -31,7 +31,7 @@ router = APIRouter(prefix="/api/v1", tags=["monitor"])
 
 
 @router.get("/metrics")
-async def metrics(user: dict = Depends(get_current_user),
+async def metrics(user: dict = Depends(require_admin),
                   mysql: MySQLStore = Depends(get_mysql),
                   qdrant: QdrantWriter = Depends(get_qdrant),
                   oss: OssStore = Depends(get_oss),

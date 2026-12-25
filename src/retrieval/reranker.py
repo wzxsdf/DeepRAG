@@ -87,6 +87,8 @@ async def rerank(query: str, docs: List[RetrievedDocument], top_n: int = 5) -> L
                 doc.score = item["relevance_score"]
                 doc.retrieval_source = "rerank"
                 ranked.append(doc)
+            from src.security.usage import record_estimated_usage
+            record_estimated_usage("rerank", model, query + "\n" + "\n".join(d.content for d in target))
             return ranked
         return _call
 

@@ -13,6 +13,9 @@ class User:
     name: str = ""
     password_hash: str = ""
     created_at: str | None = None
+    role: str = "user"
+    is_active: bool = True
+    token_version: int = 0
 
 
 @dataclass

@@ -1,0 +1,178 @@
+# DeepRAG v1.1 生产单机模板（独立于本地体验用 docker-compose.full.yml）。
+# 用法：先 cp .env.production.example .env.production 并填真实值，发布 API/Web 镜像后:
+#   docker compose --env-file .env.production -f docker-compose.prod.yml up -d
+# 只由 Caddy 暴露 80/443；API/Web/数据服务均在内部网络，无宿主机端口。
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  mysql:
+    image: mysql:8.0.46
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-deeprag}
+      MYSQL_USER: ${MYSQL_USER:-deeprag}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env.production}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env.production}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./src/storage/mysql_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *default-logging
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.production}
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD}"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *default-logging
+
+  qdrant:
+    image: qdrant/qdrant:v1.15.5
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env.production}
+    volumes:
+      - qdrant_data:/qdrant/storage
+    logging: *default-logging
+
+  api:
+    image: ${DEEPRAG_API_IMAGE:?set DEEPRAG_API_IMAGE in .env.production}
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    environment:
+      APP_ENV: production
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-deeprag}
+      MYSQL_DB: ${MYSQL_DATABASE:-deeprag}
+      MYSQL_USER: ${MYSQL_USER:-deeprag}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      QDRANT_HOST: http://qdrant
+      QDRANT_PORT: "6333"
+      QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY}
+      STORAGE_BACKEND: local
+      LOCAL_STORAGE_DIR: /data/objects
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
+      API_CORS_ORIGINS: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
+      TRUST_PROXY_HEADERS: "true"
+      SEED_DEMO: "false"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - objects:/data/objects
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5)"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+      start_period: 30s
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  worker:
+    image: ${DEEPRAG_API_IMAGE:?set DEEPRAG_API_IMAGE in .env.production}
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    command: ["python", "-m", "apps.worker.runner"]
+    environment:
+      APP_ENV: production
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-deeprag}
+      MYSQL_DB: ${MYSQL_DATABASE:-deeprag}
+      MYSQL_USER: ${MYSQL_USER:-deeprag}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      QDRANT_HOST: http://qdrant
+      QDRANT_PORT: "6333"
+      QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY}
+      STORAGE_BACKEND: local
+      LOCAL_STORAGE_DIR: /data/objects
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
+      SEED_DEMO: "false"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - objects:/data/objects
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  web:
+    image: ${DEEPRAG_WEB_IMAGE:?set DEEPRAG_WEB_IMAGE in .env.production}
+    restart: unless-stopped
+    expose:
+      - "80"
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    environment:
+      DEEP_RAG_DOMAIN: ${DEEP_RAG_DOMAIN:?set DEEP_RAG_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+volumes:
+  mysql_data:
+  redis_data:
+  qdrant_data:
+  objects:
+  caddy_data:
+  caddy_config:

@@ -119,11 +119,81 @@ async def _m004_cache_epochs(mysql) -> None:
         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
 
 
+async def _m005_v11_identity_usage(mysql) -> None:
+    """v1.1: 管理员/邀请码/审计 + 配额覆盖/用量账本.
+
+    新装由 mysql_schema.sql 直接包含; 存量库在这里幂等补列/建表。
+    users 的 role/is_active/token_version 默认值让旧账号保持普通可用用户,
+    管理员由部署后的 `deeprag admin bootstrap` 显式授予。
+    """
+    # 与002/003同理：允许空库直接 apply_pending_migrations（不先跑 schema.sql），
+    # 这里给出自包含兜底；正常 init-db 路径已由 mysql_schema.sql 建好同结构表。
+    await mysql.execute(
+        "CREATE TABLE IF NOT EXISTS users ("
+        " id VARCHAR(50) PRIMARY KEY, tenant_id VARCHAR(50), email VARCHAR(100) UNIQUE NOT NULL,"
+        " name VARCHAR(100) DEFAULT '', password_hash VARCHAR(100) NULL,"
+        " role VARCHAR(20) NOT NULL DEFAULT 'user', is_active TINYINT(1) NOT NULL DEFAULT 1,"
+        " token_version INT NOT NULL DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+        " mcp_token_hash CHAR(64) NULL, mcp_token_expires_at DATETIME NULL"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+    cols = {r["Field"] for r in await mysql.fetch("SHOW COLUMNS FROM users")}
+    plans = [
+        ("role", "ADD COLUMN role VARCHAR(20) NOT NULL DEFAULT 'user'"),
+        ("is_active", "ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1"),
+        ("token_version", "ADD COLUMN token_version INT NOT NULL DEFAULT 0"),
+    ]
+    for col, ddl in plans:
+        if col not in cols:
+            await mysql.execute(f"ALTER TABLE users {ddl}")
+    await mysql.execute(
+        "CREATE TABLE IF NOT EXISTS invite_codes ("
+        " id VARCHAR(50) PRIMARY KEY, code_hash CHAR(64) NOT NULL UNIQUE,"
+        " email VARCHAR(100) NULL, role VARCHAR(20) NOT NULL DEFAULT 'user',"
+        " expires_at DATETIME NOT NULL, max_uses INT NOT NULL DEFAULT 1,"
+        " used_count INT NOT NULL DEFAULT 0, revoked_at DATETIME NULL,"
+        " created_by VARCHAR(50) NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+        " INDEX idx_invite_summary (revoked_at, expires_at)"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+    await mysql.execute(
+        "CREATE TABLE IF NOT EXISTS audit_logs ("
+        " id BIGINT AUTO_INCREMENT PRIMARY KEY, actor_user_id VARCHAR(50) NOT NULL,"
+        " action VARCHAR(80) NOT NULL, target_type VARCHAR(40) NULL, target_id VARCHAR(100) NULL,"
+        " details JSON NULL, request_id VARCHAR(64) NULL,"
+        " created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+        " INDEX idx_audit_actor (actor_user_id, created_at),"
+        " INDEX idx_audit_target (target_type, target_id)"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+    await mysql.execute(
+        "CREATE TABLE IF NOT EXISTS user_quota_overrides ("
+        " user_id VARCHAR(50) PRIMARY KEY, updates_per_minute INT NULL,"
+        " daily_queries INT NULL, monthly_queries INT NULL, monthly_tokens BIGINT NULL,"
+        " monthly_cost_micros BIGINT NULL, max_storage_bytes BIGINT NULL,"
+        " max_documents INT NULL, max_kbs INT NULL, max_pending_jobs INT NULL,"
+        " updated_by VARCHAR(50) NULL,"
+        " updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+    await mysql.execute(
+        "CREATE TABLE IF NOT EXISTS usage_ledger ("
+        " id BIGINT AUTO_INCREMENT PRIMARY KEY, request_id VARCHAR(64) NULL,"
+        " user_id VARCHAR(50) NOT NULL, purpose VARCHAR(30) NOT NULL,"
+        " model VARCHAR(160) NOT NULL, prompt_tokens BIGINT NOT NULL DEFAULT 0,"
+        " completion_tokens BIGINT NOT NULL DEFAULT 0, cost_micros BIGINT NOT NULL DEFAULT 0,"
+        " estimated TINYINT(1) NOT NULL DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+        " INDEX idx_usage_user_time (user_id, created_at), INDEX idx_usage_request (request_id)"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+    await mysql.execute(
+        "CREATE TABLE IF NOT EXISTS quota_counters ("
+        " counter_key VARCHAR(191) PRIMARY KEY, used_value BIGINT NOT NULL DEFAULT 0,"
+        " updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+
+
 MIGRATIONS: list[Migration] = [
     Migration("001", "upload_tickets: 上传票据表(归属/幂等/过期)", _m001_upload_tickets),
     Migration("002", "indexing_jobs租约列(attempts/worker/lease/退避)", _m002_job_lease_columns),
     Migration("003", "conversation_messages.metadata(历史引用恢复)", _m003_message_metadata),
     Migration("004", "cache_epochs: 查询缓存跨进程世代(失效权威)", _m004_cache_epochs),
+    Migration("005", "v1.1 身份管理/审计/配额覆盖/用量账本", _m005_v11_identity_usage),
 ]
 
 

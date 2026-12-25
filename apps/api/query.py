@@ -11,8 +11,9 @@ from sse_starlette.sse import EventSourceResponse
 from apps.api.access import ensure_kb_readable
 from src.cache import get_hybrid_cache
 from src.core.lifespan import get_graph, get_memory_manager, get_memory_queue, get_mysql
-from src.core.logging import log
+from src.core.logging import log, request_id_var
 from src.security.auth import get_current_user
+from src.security.usage import begin_usage_collection, end_usage_collection
 from src.storage.mysql import MySQLStore
 from src.storage.repositories import ConversationRepository, KBRepository
 
@@ -131,6 +132,37 @@ async def _require_conversation_owner(mysql, conv_id: str, user_id: str) -> None
         raise HTTPException(404, "会话不存在")  # 与消息列表端点同文案(不泄露他人会话存在性)
 
 
+async def _begin_query_accounting(mysql, user_id: str):
+    """生产 profile 走持久配额/账本；本地开发保留 v1.0 的轻量进程内限流。"""
+    from apps.api.ratelimit import enforce_query_quota
+    from src.core.config import get_settings
+
+    if (get_settings().app_env or "development").lower() != "production":
+        enforce_query_quota(user_id)
+        return None
+    from src.security.quotas import QuotaExceededError, QuotaService
+
+    rid = request_id_var.get() or uuid.uuid4().hex[:16]
+    try:
+        return await QuotaService(mysql).begin_query(user_id, rid)
+    except QuotaExceededError as e:
+        raise HTTPException(429, e.message, headers={"Retry-After": str(e.retry_after)}) from None
+
+
+async def _finish_query_accounting(mysql, reservation, collector, token, *, failed: bool = False) -> None:
+    if reservation is None:
+        return
+    from src.security.quotas import QuotaService
+
+    try:
+        await QuotaService(mysql).settle_query(
+            reservation, collector.events, failed=bool(failed and not collector.events))
+    except Exception as e:
+        log.warning("query_usage_settle_failed", error=type(e).__name__, msg=str(e)[:160])
+    finally:
+        end_usage_collection(token)
+
+
 class QueryRequest(BaseModel):
     question: str
     tenant_id: str = "default"  # 已废弃(P3): tenant从JWT→users表贯通, 请求值被忽略(防跨租户伪造)
@@ -227,8 +259,6 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
     # P3多租户: 强制鉴权(user_id/tenant_id从JWT→users表贯通, 请求体tenant_id被忽略防伪造);
     # kb_ids逐个校验可见性(私有库非owner→403); 缓存键加user_id(不同用户不共享答案缓存)
     _validate_query_input(req)
-    from apps.api.ratelimit import enforce_query_quota
-    enforce_query_quota(user["user_id"])  # WP-06: 每用户频率/日预算(429带Retry-After)
     conv_id = req.conversation_id or str(uuid.uuid4())
     user_id = user["user_id"]
     tenant_id = user["tenant_id"]
@@ -238,6 +268,9 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
         mysql, conv_id, user_id, trim_trailing_assistant=req.regenerate))
     # P0修复(20261204): 空kb_ids不再直通"不限库", 服务端解析为可见库显式列表(含哨兵兜底)
     resolved_kb_ids = await _resolve_query_kb_ids(req.kb_ids, user_id, mysql)
+    reservation = await _begin_query_accounting(mysql, user_id)
+    collector, usage_token = (begin_usage_collection(user_id, reservation.request_id)
+                              if reservation is not None else (None, None))
 
     # ponytail: 缓存检查 - 先尝试从缓存获取结果(仅非多轮的首问走缓存, 多轮带conversation_id不缓存)
     cache = get_hybrid_cache(mysql=mysql)  # FIX-05: 绑定DB权威世代(跨进程失效; 单例首绑后续复用)
@@ -252,6 +285,7 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
         cached_result = await cache.get_query_result(req.question, cache_filters, req.mode)
         if cached_result:
             log.info("query_cache_hit", question=req.question[:50] + "...")
+            await _finish_query_accounting(mysql, reservation, collector, usage_token)
             return QueryResponse(
                 answer=cached_result.get("answer", ""),
                 citations=cached_result.get("citations", []),
@@ -275,7 +309,12 @@ async def query(req: QueryRequest, user: dict = Depends(get_current_user),
                  "mode": req.mode, "safety": "allow", "user_id": user_id, "memory_context": ""}, config=cfg),
             timeout=deadline or None)  # WP-06: 端到端总时限(0=不限; 单次模型调用另有chat_request_timeout)
     except asyncio.TimeoutError:
+        await _finish_query_accounting(mysql, reservation, collector, usage_token, failed=True)
         raise HTTPException(504, f"查询超时(>{deadline}s), 请缩小问题范围或稍后再试") from None
+    except Exception:
+        await _finish_query_accounting(mysql, reservation, collector, usage_token, failed=True)
+        raise
+    await _finish_query_accounting(mysql, reservation, collector, usage_token)
     docs = values.get("documents", [])
     ver = values.get("verification") or {}
     try:
@@ -319,8 +358,6 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
     """SSE流式: 推送Agent各节点进度(step事件) + 最终done事件(answer+citations). 非token级(LLM非流), 展示Agent流程.
     P3: 强制鉴权+tenant贯通, 同/query. WP-06: 输入校验/配额/端到端总时限(超时以error事件收尾, 不挂死)."""
     _validate_query_input(req)
-    from apps.api.ratelimit import enforce_query_quota
-    enforce_query_quota(user["user_id"])
     conv_id = req.conversation_id or str(uuid.uuid4())
     user_id = user["user_id"]
     tenant_id = user["tenant_id"]
@@ -329,9 +366,10 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
     history = await _manage_history(memory_manager, await _load_history(
         mysql, conv_id, user_id, trim_trailing_assistant=req.regenerate))
     resolved_kb_ids = await _resolve_query_kb_ids(req.kb_ids, user_id, mysql)
+    reservation = await _begin_query_accounting(mysql, user_id)
     cfg = {"configurable": {"thread_id": conv_id}}  # ponytail: P0 checkpoint修复 — 复用conversation_id
 
-    async def event_gen():
+    async def _event_gen():
         # ponytail: 多模式流 — updates(节点中间结果→step事件+最终state累积) + custom(Agent检索推理→thought事件)
         # checkpointer已移除(评审P2): 最终state从updates流累积, 不再aget_state
         state_acc: dict = {}
@@ -404,5 +442,18 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
             "grounded": bool(ver.get("grounded")), "retry_count": values.get("retry_count", 0),
             "conversation_id": conv_id, "source": values.get("source", ""),
         }, ensure_ascii=False)}
+
+    async def event_gen():
+        collector, usage_token = (begin_usage_collection(user_id, reservation.request_id)
+                                  if reservation is not None else (None, None))
+        completed = False
+        try:
+            async for event in _event_gen():
+                if event.get("event") == "done":
+                    completed = True
+                yield event
+        finally:
+            await _finish_query_accounting(
+                mysql, reservation, collector, usage_token, failed=not completed)
 
     return EventSourceResponse(event_gen())

@@ -7,6 +7,7 @@ from src.core.config import get_settings
 from src.core.lifespan import get_resources, lifespan
 from src.core.logging import setup_logging
 
+from .admin import router as admin_router
 from .auth import router as auth_router
 from .conversations import router as conversations_router
 from .documents import router as documents_router
@@ -64,6 +65,7 @@ app = FastAPI(
     openapi_url="/openapi.json",
     openapi_tags=[
         {"name": "auth", "description": "用户认证(JWT登录/注册)"},
+        {"name": "admin", "description": "管理员：用户/邀请码/审计（需 admin 角色）"},
         {"name": "query", "description": "智能问答(单轮/流式/多轮)"},
         {"name": "conversations", "description": "对话历史管理"},
         {"name": "knowledge-base", "description": "知识库管理(增删改查)"},
@@ -91,6 +93,7 @@ async def request_id_middleware(request, call_next):
 
 
 app.include_router(auth_router)
+app.include_router(admin_router)
 app.include_router(monitor_router)
 app.include_router(conversations_router)
 app.include_router(documents_router)

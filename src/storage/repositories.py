@@ -64,13 +64,16 @@ class UserRepository:
 
     async def find_by_email(self, email: str) -> User | None:
         r = await self._m.fetchrow(
-            "SELECT id, tenant_id, email, name, password_hash FROM users WHERE email=%s", email)
-        return User(**r) if r else None
+            "SELECT id, tenant_id, email, name, password_hash, role, is_active, token_version "
+            "FROM users WHERE email=%s", email)
+        return User(**{**r, "is_active": bool(r.get("is_active", 1))}) if r else None
 
-    async def create(self, id: str, tenant_id: str, email: str, name: str, password_hash: str):
+    async def create(self, id: str, tenant_id: str, email: str, name: str, password_hash: str,
+                     role: str = "user"):
         await self._m.execute(
-            "INSERT INTO users (id, tenant_id, email, name, password_hash) VALUES (%s,%s,%s,%s,%s)",
-            id, tenant_id, email, name, password_hash)
+            "INSERT INTO users (id, tenant_id, email, name, password_hash, role) "
+            "VALUES (%s,%s,%s,%s,%s,%s)",
+            id, tenant_id, email, name, password_hash, role)
 
 
 class KBRepository:
@@ -347,7 +350,8 @@ class IndexingJobRepository:
 
     # ---------- WP-03: 独立worker的claim/租约/重试/终态(FIX-03按真实MySQL验收重写) ----------
 
-    async def claim_next(self, worker_id: str, lease_seconds: int) -> dict | None:
+    async def claim_next(self, worker_id: str, lease_seconds: int,
+                         max_running_per_user: int = 0) -> dict | None:
         """原子认领下一条可执行任务. FIX-03: 事务内 SELECT...FOR UPDATE SKIP LOCKED 取精确id,
         同事务按id更新租约并按主键取回该行 — 旧实现(派生表UPDATE无参数→真实MySQL TypeError;
         返回按worker_id ORDER BY updated_at猜最新行, 同worker并发认领多任务时有歧义)废弃.
@@ -356,12 +360,31 @@ class IndexingJobRepository:
         async with self._m.dedicated_conn() as conn:
             await conn.begin()
             try:
+                fair_clause = ""
+                fair_args: tuple = ()
+                if max_running_per_user and max_running_per_user > 0:
+                    fair_clause = (
+                        " AND COALESCE(("
+                        " SELECT COUNT(*) FROM indexing_jobs j2 "
+                        " JOIN document_versions v2 ON v2.id=j2.version_id "
+                        " JOIN documents d2 ON d2.id=v2.document_id "
+                        " JOIN knowledge_bases k2 ON k2.id=d2.kb_id "
+                        " WHERE j2.status='RUNNING' AND j2.lease_expires_at > NOW() "
+                        "   AND k2.owner_id = ("
+                        "     SELECT k3.owner_id FROM document_versions v3 "
+                        "     JOIN documents d3 ON d3.id=v3.document_id "
+                        "     JOIN knowledge_bases k3 ON k3.id=d3.kb_id "
+                        "     WHERE v3.id=indexing_jobs.version_id"
+                        "   )"
+                        " ),0) < %s")
+                    fair_args = (int(max_running_per_user),)
                 row = await conn.fetchrow(
                     "SELECT id FROM indexing_jobs "
-                    "WHERE (status='PENDING' AND (next_run_at IS NULL OR next_run_at <= NOW())) "
-                    "   OR (status='RUNNING' AND (lease_expires_at IS NULL OR lease_expires_at < NOW())) "
-                    "ORDER BY COALESCE(next_run_at, created_at) "
-                    "LIMIT 1 FOR UPDATE SKIP LOCKED")
+                    "WHERE ((status='PENDING' AND (next_run_at IS NULL OR next_run_at <= NOW())) "
+                    "   OR (status='RUNNING' AND (lease_expires_at IS NULL OR lease_expires_at < NOW())))"
+                    + fair_clause +
+                    " ORDER BY COALESCE(next_run_at, created_at) "
+                    "LIMIT 1 FOR UPDATE SKIP LOCKED", *fair_args)
                 if not row:
                     await conn.rollback()  # 无可认领任务(空事务)
                     return None

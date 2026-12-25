@@ -11,10 +11,83 @@ CREATE TABLE IF NOT EXISTS users (
     id VARCHAR(50) PRIMARY KEY,
     tenant_id VARCHAR(50),
     email VARCHAR(100) UNIQUE NOT NULL,
+    name VARCHAR(100) DEFAULT '',               -- v1.1注册名（旧库由ensure_schema补列）
+    password_hash VARCHAR(100) NULL,            -- bcrypt摘要（旧库由ensure_schema补列）
+    role VARCHAR(20) NOT NULL DEFAULT 'user',   -- user/admin（v1.1）
+    is_active TINYINT(1) NOT NULL DEFAULT 1,    -- 管理员禁用后旧JWT下一请求失效
+    token_version INT NOT NULL DEFAULT 0,       -- 改密/重置/禁用时递增，撤销旧会话
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     mcp_token_hash CHAR(64) NULL,        -- MCP接入令牌指纹(20261206): 单活, 重新生成即覆盖=旧令牌立即失效
     mcp_token_expires_at DATETIME NULL,  -- 接入令牌到期时间(UTC)
     FOREIGN KEY (tenant_id) REFERENCES tenants(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- v1.1 邀请制准入: 库中只存邀请码SHA-256指纹，明文只在创建时显示一次.
+CREATE TABLE IF NOT EXISTS invite_codes (
+    id VARCHAR(50) PRIMARY KEY,
+    code_hash CHAR(64) NOT NULL UNIQUE,
+    email VARCHAR(100) NULL,                     -- 非空时只允许该邮箱兑换
+    role VARCHAR(20) NOT NULL DEFAULT 'user',
+    expires_at DATETIME NOT NULL,
+    max_uses INT NOT NULL DEFAULT 1,
+    used_count INT NOT NULL DEFAULT 0,
+    revoked_at DATETIME NULL,
+    created_by VARCHAR(50) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_invite_summary (revoked_at, expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- v1.1 管理员审计: 只追加；谁在何时对哪个对象执行什么操作（不记录密码/JWT）.
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    actor_user_id VARCHAR(50) NOT NULL,
+    action VARCHAR(80) NOT NULL,
+    target_type VARCHAR(40) NULL,
+    target_id VARCHAR(100) NULL,
+    details JSON NULL,
+    request_id VARCHAR(64) NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_audit_actor (actor_user_id, created_at),
+    INDEX idx_audit_target (target_type, target_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- v1.1 用户配额覆盖: NULL=使用全局默认，管理员可逐项覆盖/清零.
+CREATE TABLE IF NOT EXISTS user_quota_overrides (
+    user_id VARCHAR(50) PRIMARY KEY,
+    updates_per_minute INT NULL,
+    daily_queries INT NULL,
+    monthly_queries INT NULL,
+    monthly_tokens BIGINT NULL,
+    monthly_cost_micros BIGINT NULL,
+    max_storage_bytes BIGINT NULL,
+    max_documents INT NULL,
+    max_kbs INT NULL,
+    max_pending_jobs INT NULL,
+    updated_by VARCHAR(50) NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- v1.1 按用户/用途/模型逐次记录模型用量与估算费用（实际 usage 或标注估算）.
+CREATE TABLE IF NOT EXISTS usage_ledger (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    request_id VARCHAR(64) NULL,
+    user_id VARCHAR(50) NOT NULL,
+    purpose VARCHAR(30) NOT NULL,
+    model VARCHAR(160) NOT NULL,
+    prompt_tokens BIGINT NOT NULL DEFAULT 0,
+    completion_tokens BIGINT NOT NULL DEFAULT 0,
+    cost_micros BIGINT NOT NULL DEFAULT 0,
+    estimated TINYINT(1) NOT NULL DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_usage_user_time (user_id, created_at),
+    INDEX idx_usage_request (request_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- v1.1 查询配额/成本预算的持久计数: period_key 如 '20261224'/'202612' 或 'minute:...'.
+CREATE TABLE IF NOT EXISTS quota_counters (
+    counter_key VARCHAR(191) PRIMARY KEY,
+    used_value BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 知识库

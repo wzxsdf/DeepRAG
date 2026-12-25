@@ -91,6 +91,20 @@ def get_register_limiter() -> SlidingWindowLimiter:
 
 
 def client_ip(request: Request) -> str:
+    """取限流用客户端 IP。
+
+    默认只用直连地址（本地开发可能直接暴露 API，不能信任任意客户端写的转发头）。
+    仅在 production 模板把 API 放进受信任反向代理之后设置 TRUST_PROXY_HEADERS=true；
+    此时 Caddy 会覆盖/追加 X-Forwarded-For，取链首的真实客户端地址。调用方必须保证
+    API 端口不直接面向公网，否则该开关会允许伪造来源。
+    """
+    if get_settings().trust_proxy_headers:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()[:64] or "unknown"
+        real_ip = request.headers.get("x-real-ip", "")
+        if real_ip:
+            return real_ip.strip()[:64]
     return request.client.host if request.client else "unknown"
 
 

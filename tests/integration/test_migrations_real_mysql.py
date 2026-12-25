@@ -27,9 +27,9 @@ def test_fresh_db_init_db_records_all_migrations(it_loop_run, it_fresh_db, it_ro
     from src.cli.db import init_db
     out = run(init_db(store))
     assert out["failed"] == [], f"init_db不得有失败语句: {out['failed']}"
-    assert out["migrated"] == ["001", "002", "003", "004"], f"空库必须按序应用全部迁移: {out['migrated']}"
+    assert out["migrated"] == ["001", "002", "003", "004", "005"], f"空库必须按序应用全部迁移: {out['migrated']}"
     rows = run(store.fetch("SELECT version FROM schema_migrations ORDER BY version"))
-    assert [r["version"] for r in rows] == ["001", "002", "003", "004"]
+    assert [r["version"] for r in rows] == ["001", "002", "003", "004", "005"]
     cols = {r["Field"] for r in run(store.fetch("SHOW COLUMNS FROM indexing_jobs"))}
     assert {"attempts", "worker_id", "lease_expires_at", "next_run_at"} <= cols, "迁移002租约列必须存在"
     assert run(store.fetchrow("SHOW TABLES LIKE %s", "upload_tickets")) is not None, "迁移001票表必须存在"
@@ -43,11 +43,11 @@ def test_repeated_init_idempotent(it_loop_run, it_fresh_db, it_root_connect, it_
     store = run(it_fresh_db())
     from src.cli.db import init_db
     first = run(init_db(store))
-    assert first["migrated"] == ["001", "002", "003", "004"]
+    assert first["migrated"] == ["001", "002", "003", "004", "005"]
     again = run(init_db(store))
     assert again["migrated"] == [], "重复init不得重复应用迁移"
     rows = run(store.fetch("SELECT version, COUNT(*) AS c FROM schema_migrations GROUP BY version"))
-    assert sorted(r["version"] for r in rows) == ["001", "002", "003", "004"]
+    assert sorted(r["version"] for r in rows) == ["001", "002", "003", "004", "005"]
     assert all(r["c"] == 1 for r in rows), "每个版本只能记录一次"
 
 
@@ -72,7 +72,7 @@ def test_old_schema_upgrade_preserves_data_and_recovers_stuck_jobs(it_loop_run, 
 
     from src.storage.migrations import apply_pending_migrations
     done = run(apply_pending_migrations(store))
-    assert done == ["001", "002", "003", "004"], f"旧库升级必须补齐全部迁移: {done}"
+    assert done == ["001", "002", "003", "004", "005"], f"旧库升级必须补齐全部迁移: {done}"
 
     assert run(store.fetchrow("SELECT title FROM documents WHERE id='doc-1'"))["title"] == "旧文档"
     assert run(store.fetchrow("SELECT COUNT(*) AS c FROM chunks"))["c"] == 1, "升级不得丢chunk数据"
@@ -81,7 +81,7 @@ def test_old_schema_upgrade_preserves_data_and_recovers_stuck_jobs(it_loop_run, 
     assert job["status"] == "PENDING", "遗留RUNNING+NULL租约任务必须回收为可认领的PENDING"
     assert job["worker_id"] is None and job["lease_expires_at"] is None
     rows = run(store.fetch("SELECT version FROM schema_migrations ORDER BY version"))
-    assert [r["version"] for r in rows] == ["001", "002", "003", "004"]
+    assert [r["version"] for r in rows] == ["001", "002", "003", "004", "005"]
     # 回收后立即可被真实认领条件扫到(与IndexingJobRepository.claim_next候选同条件)
     pending = run(store.fetchrow(
         "SELECT id FROM indexing_jobs WHERE status='PENDING' "
@@ -108,9 +108,9 @@ def test_concurrent_migrations_serialize_and_record_once(it_loop_run, it_fresh_d
         )
     results = run(_both())
     merged = sorted(set(results[0]) | set(results[1]))
-    assert merged == ["001", "002", "003", "004"], f"两实例合计必须完成全部迁移: {results}"
+    assert merged == ["001", "002", "003", "004", "005"], f"两实例合计必须完成全部迁移: {results}"
     rows = run(store_a.fetch("SELECT version, COUNT(*) AS c FROM schema_migrations GROUP BY version"))
-    assert sorted(r["version"] for r in rows) == ["001", "002", "003", "004"]
+    assert sorted(r["version"] for r in rows) == ["001", "002", "003", "004", "005"]
     assert all(r["c"] == 1 for r in rows), "并发迁移每个版本只能记录一次"
 
 
