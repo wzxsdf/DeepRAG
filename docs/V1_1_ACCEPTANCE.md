@@ -2,7 +2,7 @@
 
 > 记录日期：2026-12-25
 > 代码基线：`main`（v1.0.1 之后的对公网硬化改动；尚未打 v1.1 tag）
-> 结论：**六个 P0 工作包已完成代码与本机自动化验证；M1 邀请制公网验收尚未通过，不能把本页当作正式发布验收。**
+> 结论：**六个 P0 工作包已完成代码、本机自动化验证与本机生产 compose staging 演练（含真实备份恢复）；M1 真实公网验收尚未通过，不能把本页当作正式发布验收。**
 
 ## 1. 已实现
 
@@ -20,23 +20,78 @@
 | 检查 | 结果 |
 |---|---|
 | `ruff check src apps tests` | 通过 |
-| `python -m pytest tests -q` | **379 passed, 44 skipped**（集成按 `DEEPRAG_IT` 门控） |
-| `DEEPRAG_IT=1 pytest tests/integration -q` | **43 passed**；真实 MySQL 8.0.46、Qdrant 1.15.5、Redis 7。包含迁移 005 升级/并发、邀请码并发兑换、JWT 撤销、配额并发预扣/重启持久、存储配额释放、每用户 worker 认领上限、完整上传入库 smoke（走真实 PDF 隔离子进程） |
+| `python -m pytest tests -q` | **382 passed, 43 skipped**（集成按 `DEEPRAG_IT` 门控） |
+| `DEEPRAG_IT=1 pytest tests/integration -q` | **43 passed**（135.3s）；真实 MySQL 8.0.46、Qdrant 1.15.5、Redis 7。包含迁移 005 升级/并发、邀请码并发兑换、JWT 撤销、配额并发预扣/重启持久、存储配额释放、每用户 worker 认领上限、完整上传入库 smoke（走真实 PDF 隔离子进程） |
 | 前端 `npm run lint / test / build` | 0 errors（1 既有 warning）、10 passed、构建通过 |
 | `docker compose ... config --quiet` | 本地全栈与生产模板均通过（生产模板用 `.env.production.example` 做静态解析） |
-| `bash -n scripts/ops/{backup,restore}.sh` | 通过 |
+| `bash -n scripts/ops/{backup,restore}.sh` | 通过；另见 §2.1 的真实脚本演练 |
 
 新增自动化主要见：`tests/unit/test_v11_*.py`、`tests/integration/test_v11_*_real_mysql.py`。
+
+### 2.1 本机生产 compose（staging）实测 — 2026-12-25
+
+环境：Windows Docker Desktop；独立 project `deeprag-v11-stage`；用 `docker-compose.prod.yml` 启动本地
+构建的镜像（`deeprag-api:v1.1-stage`、`deeprag-web:v1.1-stage`）+ `caddy:2.10.2-alpine`、
+`mysql:8.0.46`、`redis:7.4-alpine`、`qdrant:v1.15.5`。临时 `.env.production` 用随机密钥（未提交）；
+staging 域名 `rag.local` 使用 Caddy 内部 CA，经 `curl --resolve rag.local:443:127.0.0.1 -k` 访问。
+LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真实文档入库（见 §3）。
+
+已实测：
+
+- 全栈 `up -d` 后 api/mysql/redis healthy；经 Caddy HTTPS `GET /health/ready` 返回 200
+  `{"status":"ready"}`；HSTS/CSP/X-Content-Type-Options 响应头存在；Web `/` 返回 200。
+- `deeprag admin bootstrap` 创建管理员；管理员登录；管理员创建邀请码，普通用户凭邀请码注册（200）；
+  普通用户访问 `/api/v1/admin/users` → 403；管理员 `GET /api/v1/admin/observability` → 200。
+- 管理员停用用户 → 旧 JWT `/auth/me` 401；重新启用 → 旧 JWT 仍 401（token_version 撤销）；
+  重新登录 200。普通用户 `POST /api/v1/kbs` 创建私有知识库 200。
+- 备份/恢复演练 3 轮（`bash scripts/ops/{backup,restore}.sh`，真实 compose 栈 + 真实 MySQL/Qdrant/
+  对象卷）：
+  - **第 1 轮：新装、Qdrant 尚无集合。** backup exit 0，归档 4,335 B；随后管理员重置该用户密码
+    （旧密码登录 401、新密码 200）、创建 `AfterBackupKB`、删除原 `Stage private KB`；
+    restore exit 0，**22.3 秒**后容器内 `/health/ready` 200。恢复后：备份时的密码重新可用（200）、
+    重置后的密码 401、KB 列表只剩原 KB、`token_version` 回到 2、备份时签发的 JWT 重新有效、
+    管理员会话正常、observability 200；恢复后再新建并删除 KB 成功。
+  - **第 2 轮：真实 Qdrant 集合 + 2 个 point。** backup exit 0，**19.3 秒**，归档 37,458 B；随后
+    删 point 1、加 point 3（集合变为 [2,3]）；restore exit 0，**28.3 秒**到 ready；恢复后 point
+    集合为 [1,2]、count=2、payload 为 `drill-v1`，恢复后的 API 校验重复通过。
+  - **第 3 轮：对象卷。** 先写入 `/data/objects/drill/probe.txt`（23 B），backup 19.3 秒，归档
+    38,083 B；删除该文件后 restore exit 0，**22.3 秒**到 ready；文件内容
+    `deeprag-object-drill-v1` 恢复，Qdrant [1,2] 仍在。
+  - 每轮归档的 `SHA256SUMS` 校验通过、`last_success.json` 更新；`restore.sh` 的 Redis FLUSHALL
+    执行；重启后 caddy/api/worker 正常、api 恢复 healthy。
+  - 上述时间只是本机 staging 小数据量（MySQL dump 约 21 KB、2 个 point、1 个 23 B 对象）的演练值；
+    RPO 仍取决于生产备份频率，RTO≤2h 目标未在真实 Linux 服务器/生产数据量下验证，不能当保证。
+
+### 2.2 staging 演练中发现并修复的问题
+
+- 新装无 `chunks` 集合时，`QdrantWriter` 的检索与按 KB/版本删除 points 被 Qdrant 404 冒泡为 500：
+  现在无集合时检索视为空结果，`delete_by_kb`/`delete_by_version` 幂等 no-op。
+- 新装无集合时 `backup.sh` 的 Qdrant snapshot 创建 404：`src.ops.qdrant_backup` 用
+  `DEEPRAG_QDRANT_EMPTY_COLLECTION_V1` 标记空集合；恢复该标记时删除备份之后新建的集合，避免
+  孤儿 points（同轮测试：空集合备份恢复后新建/删除 KB 200）。
+- Qdrant 快照恢复上传原先误用 PUT（该 API 实为 POST `/collections/{name}/snapshots/upload`，404）：
+  已改正，并把 HTTP 错误响应体带入异常。
+- `restore.sh` 的 ready 检查改为在 API 容器内请求 `http://127.0.0.1:8000/health/ready`，不再依赖
+  宿主机 DNS/证书；中途失败会打印“服务可能停止、数据可能只恢复了一半，修复后重跑同一条命令，
+  成功前不要放流量”，且不会把失败当成功。
+- backup/restore 在 Windows Git-Bash/MSYS 下容器路径、`tar -f -` 被改写，GNU tar 把 `E:\...` 当
+  远端归档：已加 `MSYS_NO_PATHCONV=1`，并区分 docker 参数（`cygpath -m`）与宿主机工具
+  （`cygpath -u`）；Linux 上无影响。
 
 ## 3. 尚未完成、不能声称已通过的发布门禁
 
 1. **真实公网部署**：真实域名/DNS/证书签发、外部客户端串通、端口扫描、代理真实 IP 对抗测试、Caddy+Compose 整栈启动。当前只做了配置静态校验，未在真实 Linux 服务器上起生产栈。
-2. **备份恢复演练**：脚本语法检查与快照流单测通过，但未在真实生产 compose 上完成一次“删除环境→恢复→登录/检索/引用/继续入库”的 RPO/RTO 实测。当前 24h/2h 是目标，不是达成值。
+2. **生产环境备份恢复**：已在本机 staging 生产 compose 上完成 3 轮真实备份→改数据→恢复→登录/KB/
+   Qdrant/对象文件验证（§2.1）；但仍需在真实 Linux 服务器、生产数据量、真实文档入库后完成
+   “引用/原文/继续入库”的恢复验收，以及 GPG 加密/异机 hook/升级回滚演练。生产 RPO/RTO 仍是目标，
+   不是达成值。
 3. **真实模型费用对账**：Collector/Cost 计算、并发、预扣和账本落库有自动化；尚未拿真实供应商账单/usage 做逐调用对账。流式 usage 合理性校验仍可能把无法确认的实际用量按保守估算计。Embedding 入库按文本估算、未取 API 实际 usage。
 4. **镜像发布**：GHCR 工作流只在 `v*` tag 上运行；v1.1 尚未发布 tag，生产模板中的 `v1.1.0` 镜像还不存在，需先用真实版本 tag 构建或按手册提供不可变镜像。
 5. **仍缺的功能**：管理员 Web UI（当前仅 API/CLI）、管理员删除用户及全量数据、用户自助公开注册/邮箱验证/找回密码、内容审核；这些不冒充 v1.1 已完成。
-6. **生产运行加固待实测**：资源限制/非 root/只读根文件系统等仅做了基础 `no-new-privileges`/日志限制，未在生产容器做资源压测；容量目标 50 账号/5 并发/20GB 尚未实际压测。
+6. **生产运行加固待实测**：资源限制/非 root/只读根文件系统等仅做了基础 `no-new-privileges`/日志限制，未在生产容器做资源压测；容量目标 50 账号/5 并发/20GB 尚未实际压测。前端依赖审计仍报告 npm 漏洞（staging 构建时 `npm ci` 输出 12 个：3 moderate、8 high、1 critical），未在本版升级处理。
 
 ## 4. 当前状态
 
-开发工作已把本地路径保留为回归门禁；任何真实公网账号/域名与恢复演练证据补齐前，状态保持为 **M0 实施完成、M1 公网验收待执行**，不创建 v1.1 Release。
+开发工作已把本地路径保留为回归门禁；本机 staging 的生产 compose 与真实备份恢复演练已通过。
+真实域名/DNS/证书、真实模型用量/账单与生产环境恢复证据补齐前，状态保持为
+**M0 实施完成、M1 公网验收待执行**，不创建 v1.1 Release。

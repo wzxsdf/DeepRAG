@@ -4,12 +4,24 @@
 # Optional env: ENV_FILE, BACKUP_DIR, BACKUP_RETENTION_DAYS, BACKUP_ENCRYPTION_RECIPIENT,
 #               BACKUP_OFFSITE_CMD, BACKUP_REQUIRE_OFFSITE=1.
 set -Eeuo pipefail
+# Git-Bash/MSYS on Windows rewrites POSIX-looking arguments (e.g. container
+# paths like /data or tar's "-f -") before docker sees them.  Unused on Linux.
+export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 ENV_FILE="${ENV_FILE:-$ROOT/.env.production}"
-COMPOSE=(docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.prod.yml")
+COMPOSE_FILE="$ROOT/docker-compose.prod.yml"
 BACKUP_DIR="${BACKUP_DIR:-$ROOT/backups}"
+if command -v cygpath >/dev/null 2>&1; then
+  # Docker Desktop for Windows needs Windows-style paths; the MSYS tar/date
+  # tools we use on the host need POSIX paths (GNU tar reads "E:\..." as a
+  # remote archive).
+  COMPOSE_FILE="$(cygpath -m "$COMPOSE_FILE")"
+  ENV_FILE="$(cygpath -m "$ENV_FILE")"
+  BACKUP_DIR="$(cygpath -u "$BACKUP_DIR")"
+fi
+COMPOSE=(docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE")
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT="$BACKUP_DIR/$STAMP"
 mkdir -p "$OUT"
@@ -37,7 +49,9 @@ echo "[backup] Qdrant native snapshot"
   > "$OUT/qdrant.snapshot"
 
 echo "[backup] object volume archive"
-"${COMPOSE[@]}" run --rm --no-deps -T api tar -C /data -czf - objects \
+# Use sh -lc so Git-Bash/MSYS on Windows does not rewrite the container-side
+# /data path into a host path.
+"${COMPOSE[@]}" run --rm --no-deps -T api sh -lc 'tar -C /data -czf - objects' \
   > "$OUT/objects.tar.gz"
 
 git_ref="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"

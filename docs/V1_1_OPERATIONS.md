@@ -92,7 +92,9 @@ curl -s -X POST https://rag.example.com/api/v1/admin/invites \
 
 `scripts/ops/backup.sh` 会短暂停止 `caddy api worker`，保证三份数据处于同一静止点：
 MySQL 逻辑备份、Qdrant 原生快照、对象卷 tar。它不会自动恢复服务以外的任何东西；执行机需有
-Docker Compose v2、`sha256sum`、`tar`。
+Docker Compose v2、`sha256sum`、`tar`。Linux 宿主机是目标环境；在 Windows 上用 Git-Bash/MSYS
+执行时脚本会自动处理 `cygpath`/路径转换。新装且尚未入库时 Qdrant 没有 `chunks` 集合，备份里
+用一个小标记表示“空集合”，恢复空集合备份时会清掉备份之后新建的集合。
 
 ```bash
 # 每日备份；BACKUP_DIR 按需改到独立磁盘
@@ -119,7 +121,11 @@ RESTORE_CONFIRM=YES bash scripts/ops/restore.sh /var/backups/deeprag/<timestamp>
 脚本先校验 `SHA256SUMS`，依次恢复 MySQL（含 DROP/CREATE 表的 dump）、Qdrant 快照上传、
 对象卷、清 Redis，再启动服务并等待 `/health/ready`。恢复到一个全新服务器前要先准备同样的
 `.env.production`、镜像与 Compose 项目名；恢复后必须跑“登录 → 知识库列表 → 引用/原文 →
-worker 入库新文档”验收并记录 RPO/RTO 实测值。当前 RPO≤24h / RTO≤2h 是建议目标，不是已实测保证。
+worker 入库新文档”验收并记录 RPO/RTO 实测值。ready 探针在 API 容器内向
+`http://127.0.0.1:8000/health/ready` 发起，不依赖宿主机 DNS/证书。恢复中途失败时脚本以非零
+码退出并提示：服务可能保持停止、数据可能只恢复了一半；修好原因后重跑同一条恢复命令，成功前
+不要放流量。当前 RPO≤24h / RTO≤2h 是建议目标；本机 staging 小数据量演练到 ready 为
+22–28 秒（[验收记录](V1_1_ACCEPTANCE.md) §2.1），不能当作生产容量承诺。
 
 升级：
 

@@ -14,6 +14,10 @@ async def test_qdrant_snapshot_create_download_and_restore(monkeypatch):
     calls = []
 
     class FakeClient:
+        def collection_exists(self, collection):
+            calls.append(("exists", collection))
+            return True
+
         def create_snapshot(self, collection, wait=True):
             calls.append(("create", collection))
             return SimpleNamespace(name="snap-1")
@@ -28,6 +32,10 @@ async def test_qdrant_snapshot_create_download_and_restore(monkeypatch):
 
     class Resp:
         content = b"SNAPSHOT-BYTES"
+        is_error = False
+        status_code = 200
+        text = ""
+
         def raise_for_status(self):
             return None
 
@@ -41,17 +49,87 @@ async def test_qdrant_snapshot_create_download_and_restore(monkeypatch):
         async def get(self, url, headers=None):
             calls.append(("get", url, headers))
             return Resp()
-        async def put(self, url, headers=None, files=None):
-            calls.append(("put", url, headers, files["snapshot"][1]))
+        async def post(self, url, headers=None, files=None):
+            calls.append(("post", url, headers, files["snapshot"][1]))
             return Resp()
 
     monkeypatch.setattr("src.storage.qdrant_store.QdrantWriter", FakeQdrantWriter)
     monkeypatch.setattr(qb.httpx, "AsyncClient", FakeAsyncClient)
     name, data = await qb.create_snapshot_bytes()
     assert name == "snap-1" and data == b"SNAPSHOT-BYTES"
-    assert calls[0] == ("create", "chunks") and ("delete", "chunks", "snap-1") in calls
+    assert ("exists", "chunks") in calls and ("create", "chunks") in calls
+    assert ("delete", "chunks", "snap-1") in calls
     await qb.restore_snapshot_bytes(b"RESTORE-BYTES")
-    assert any(c[0] == "put" and "snapshots/upload" in c[1] and c[3] == b"RESTORE-BYTES" for c in calls)
+    assert any(c[0] == "post" and "snapshots/upload" in c[1] and c[3] == b"RESTORE-BYTES" for c in calls)
+
+
+@pytest.mark.asyncio
+async def test_qdrant_snapshot_empty_collection_roundtrip(monkeypatch):
+    """A fresh stack has no collection until the first document is indexed."""
+    from src.ops import qdrant_backup as qb
+
+    calls = []
+    state = {"exists": False}
+
+    class FakeClient:
+        def collection_exists(self, collection):
+            return state["exists"]
+
+        def create_snapshot(self, *a, **kw):
+            raise AssertionError("must not snapshot a missing collection")
+
+        def delete_collection(self, collection):
+            calls.append(("delete_collection", collection))
+            state["exists"] = False
+
+    class FakeQdrantWriter:
+        def __init__(self, cfg=None, **kwargs):
+            self.client = FakeClient()
+            self.collection_name = "chunks"
+
+    class NoNetworkAsyncClient:
+        def __init__(self, *a, **kw):
+            raise AssertionError("missing-collection backup must not call Qdrant HTTP")
+
+    monkeypatch.setattr("src.storage.qdrant_store.QdrantWriter", FakeQdrantWriter)
+    monkeypatch.setattr(qb.httpx, "AsyncClient", NoNetworkAsyncClient)
+
+    name, data = await qb.create_snapshot_bytes()
+    assert name is None
+    assert data == qb.EMPTY_COLLECTION_MARKER
+
+    # Restoring onto a stack where nothing exists yet is a no-op.
+    await qb.restore_snapshot_bytes(qb.EMPTY_COLLECTION_MARKER)
+    assert calls == []
+
+    # Restoring onto a stack that gained a collection after the backup drops it.
+    state["exists"] = True
+    await qb.restore_snapshot_bytes(qb.EMPTY_COLLECTION_MARKER)
+    assert calls == [("delete_collection", "chunks")]
+
+
+@pytest.mark.asyncio
+async def test_qdrant_missing_collection_is_empty_and_deletion_idempotent():
+    """Fresh production stack: no collection until the first document is indexed."""
+    from src.storage.qdrant_store import QdrantWriter
+
+    class MissingCollectionClient:
+        def collection_exists(self, name):
+            return False
+
+        def query_points(self, *a, **kw):
+            raise AssertionError("must not query a missing collection")
+
+        def delete(self, *a, **kw):
+            raise AssertionError("must not delete from a missing collection")
+
+    w = object.__new__(QdrantWriter)
+    w.client = MissingCollectionClient()
+    w.collection_name = "chunks"
+    assert w.query_hybrid([0.1], "hello", tenant_id="default") == []
+    assert await w.query_hybrid_async([0.1], "hello", tenant_id="default") == []
+    await w.delete_by_kb("kb-1")
+    await w.delete_by_version("v-1")
 
 
 class _MetricsMySQL:

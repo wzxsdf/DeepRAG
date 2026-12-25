@@ -3,6 +3,8 @@
 # Usage: RESTORE_CONFIRM=YES bash scripts/ops/restore.sh /path/to/20261224T....tar.gz[.gpg]
 #        (or pass an extracted backup directory containing mysql.sql/qdrant.snapshot/objects.tar.gz)
 set -Eeuo pipefail
+# Keep container-side paths intact when run from Git-Bash/MSYS on Windows.
+export MSYS_NO_PATHCONV=1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 if [ "${RESTORE_CONFIRM:-}" != "YES" ]; then
@@ -11,9 +13,25 @@ if [ "${RESTORE_CONFIRM:-}" != "YES" ]; then
 fi
 SRC="${1:?usage: restore.sh <backup .tar.gz[.gpg]|directory>}"
 ENV_FILE="${ENV_FILE:-$ROOT/.env.production}"
-COMPOSE=(docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.prod.yml")
+COMPOSE_FILE="$ROOT/docker-compose.prod.yml"
+if command -v cygpath >/dev/null 2>&1; then
+  # Docker Desktop for Windows needs Windows-style paths for host-side files.
+  COMPOSE_FILE="$(cygpath -m "$COMPOSE_FILE")"
+  ENV_FILE="$(cygpath -m "$ENV_FILE")"
+  SRC="$(cygpath -u "$SRC")"
+fi
+COMPOSE=(docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE")
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+RESTORE_COMPLETE=0
+on_exit() {
+  rc=$?
+  rm -rf "$WORK"
+  if [ "$rc" -ne 0 ] && [ "$RESTORE_COMPLETE" != "1" ]; then
+    echo "[restore] FAILED: the stack may be stopped and data may be partially restored (rc=$rc)." >&2
+    echo "[restore] Fix the cause, then re-run this same restore command; do not serve traffic until it succeeds." >&2
+  fi
+}
+trap on_exit EXIT
 
 if [ -d "$SRC" ]; then
   DATA="$SRC"
@@ -49,13 +67,18 @@ echo "[restore] clear optional Redis cache (authoritative epoch is in MySQL)"
 
 echo "[restore] start API + worker + web + Caddy"
 "${COMPOSE[@]}" up -d api worker web caddy >/dev/null
-base="$("${COMPOSE[@]}" config 2>/dev/null | awk '/PUBLIC_BASE_URL:/{print $2; exit}')"
-if [ -n "$base" ] && [ "$base" != "null" ]; then
-  for _ in $(seq 1 60); do
-    if curl -fsS "$base/health/ready" >/dev/null 2>&1; then echo "[restore] health ready: $base"; exit 0; fi
-    sleep 2
-  done
-  echo "[restore] data restored but readiness did not become healthy in 120s" >&2
-  exit 1
-fi
-echo "[restore] data restored; verify PUBLIC_BASE_URL/health/ready manually"
+# Check readiness from inside the API container: the host may not be able to
+# resolve a staging domain or trust the local/test CA, while the container
+# always reaches the API over loopback.
+for _ in $(seq 1 60); do
+  if "${COMPOSE[@]}" exec -T api python -c \
+    "import sys,urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5); sys.exit(0 if r.status == 200 else 1)" \
+    >/dev/null 2>&1; then
+    echo "[restore] health ready (container loopback)"
+    RESTORE_COMPLETE=1
+    exit 0
+  fi
+  sleep 2
+done
+echo "[restore] data restored but readiness did not become healthy in 120s" >&2
+exit 1

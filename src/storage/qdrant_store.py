@@ -112,6 +112,10 @@ class QdrantWriter:
                      weights: List[float] | None = None):
         """hybrid检索: dense+sparse并使用同一组召回前过滤条件.
         weights默认[0.85,0.15](20261126扫参定案, 与async版一致)."""
+        # 新部署在首次入库前没有 chunks 集合(懒创建), 此时应视为"零证据"
+        # 而不是让 Qdrant 的 404 冒泡成 500.
+        if not self.client.collection_exists(self.collection_name):
+            return []
         query_filter = self._build_filter(
             tenant_id, kb_ids, acl_tags, active_version_id, active_version_ids)
         dense_res = self.client.query_points(self.collection_name, query=dense_vec, using="dense",
@@ -130,6 +134,8 @@ class QdrantWriter:
                                  weights: List[float] | None = None):
         """async版hybrid: dense/sparse并发查询，共用召回前过滤条件.
         weights: [dense_w, sparse_w]加权RRF(默认[0.65,0.35]; 扫参用, [1.0,0.0]≈纯dense)."""
+        if not await asyncio.to_thread(self.client.collection_exists, self.collection_name):
+            return []
         query_filter = self._build_filter(
             tenant_id, kb_ids, acl_tags, active_version_id, active_version_ids)
         dense_res, sparse_res = await asyncio.gather(
@@ -144,12 +150,16 @@ class QdrantWriter:
 
     async def delete_by_kb(self, kb_id: str):
         # ponytail: 按kb_id删points(删KB兜底+检索隔离), 幂等(空集不报错); WP-03: to_thread防阻塞事件循环
+        if not await asyncio.to_thread(self.client.collection_exists, self.collection_name):
+            return
         await asyncio.to_thread(
             self.client.delete, self.collection_name,
             points_selector=Filter(must=[FieldCondition(key="kb_id", match=MatchValue(value=kb_id))]))
 
     async def delete_by_version(self, version_id: str):
         # ponytail: 按version_id删points(删单文档; 历史payload document_id曾误写version_id, 按version最稳)
+        if not await asyncio.to_thread(self.client.collection_exists, self.collection_name):
+            return
         await asyncio.to_thread(
             self.client.delete, self.collection_name,
             points_selector=Filter(must=[FieldCondition(key="version_id", match=MatchValue(value=version_id))]))
