@@ -463,6 +463,11 @@ async def query_stream(req: QueryRequest, user: dict = Depends(get_current_user)
                     completed = True
                 yield event
         finally:
+            try:
+                from src.ops import telemetry
+                telemetry.record_sse(completed)
+            except Exception:
+                pass
             await _finish_query_accounting(
                 mysql, reservation, collector, usage_token, failed=not completed)
 

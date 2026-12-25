@@ -1,5 +1,7 @@
 # ponytail: 最小化API, 挂载路由; lifespan装配共享resources
 
+import time
+
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -86,10 +88,21 @@ app.add_middleware(CORSMiddleware,
 async def request_id_middleware(request, call_next):
     """架构优化④: 每请求生成request_id(structlog contextvars贯穿所有节点日志) + X-Request-Id回传."""
     from src.core.logging import new_request_id
+    from src.ops import telemetry
+
     rid = new_request_id()
-    response = await call_next(request)
-    response.headers["X-Request-Id"] = rid
-    return response
+    started = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        response.headers["X-Request-Id"] = rid
+        return response
+    finally:
+        try:
+            telemetry.record_http(status_code, (time.perf_counter() - started) * 1000)
+        except Exception:
+            pass
 
 
 app.include_router(auth_router)

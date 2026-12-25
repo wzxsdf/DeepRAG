@@ -13,15 +13,15 @@
 | WP-03 上传/解析边界 | 每用户存储/文档/待处理任务/KB 配额与磁盘水位；presign 检查，confirm 在每用户 MySQL 命名锁内复检；本地预览 `FileResponse` 流式/Range；PDF 在可杀子进程解析（墙钟超时、页数/提取字符上限、POSIX CPU/内存 rlimit）；worker 可配并发与每用户活跃任务上限；停用/注销账号时取消其任务，worker 预检与发布事务均拒绝已停用的 owner/uploader。 |
 | WP-04 账号/管理员/审计 | `users.role/is_active/token_version`；邀请码哈希存储、邮件绑定、过期/次数/撤销、并发单赢家；`invite_codes`、`audit_logs`；管理员 API 用户列表/启禁用/角色/重置密码/**注销用户及数据**/邀请/审计/配额；`deeprag admin bootstrap`；禁用/重置/改密撤销旧 JWT 与 MCP；普通用户不能访问 `/metrics` 或 `/admin/*`。 |
 | WP-05 备份恢复 | `src.ops.qdrant_backup` 原生快照流；`scripts/ops/backup.sh` 停写一致点备份 MySQL/Qdrant/对象卷并生成清单/SHA256、可选 GPG 加密、异机 hook、保留清理、成功标记与 `last_failure.json` 失败标记；`scripts/ops/restore.sh` 校验、恢复三份数据、清 Redis、启动并等 ready。 |
-| WP-06 可观测性与 runbook | `src.ops.metrics` 采集队列/最老任务/失败/过期租约/月费用/日费用/磁盘/备份/备份失败标记/worker 心跳；`python -m src.ops.alert_check` 输出告警并可 POST webhook；管理员 `GET /api/v1/admin/observability`；Caddy/容器日志轮转、no-new-privileges；[部署与运维手册](V1_1_OPERATIONS.md)。 |
+| WP-06 可观测性与 runbook | `src.ops.metrics` 采集队列/最老任务/失败/过期租约/月费用/日费用/磁盘/备份/备份失败标记/worker 心跳；`python -m src.ops.alert_check` 输出告警并可 POST webhook；管理员 `GET /api/v1/admin/observability` 另含进程内 `runtime`（HTTP 状态分类与延迟 p50/p95/p99、chat 模型调用/错误/延迟、SSE 完成/中断）；Caddy/容器日志轮转、no-new-privileges；[部署与运维手册](V1_1_OPERATIONS.md)。 |
 
 ## 2. 本机实测
 
 | 检查 | 结果 |
 |---|---|
 | `ruff check src apps tests` | 通过 |
-| `python -m pytest tests -q` | **387 passed, 51 skipped**（集成按 `DEEPRAG_IT` 门控） |
-| `DEEPRAG_IT=1 pytest tests/integration -q` | **51 passed**（163.2s）；真实 MySQL 8.0.46、Qdrant 1.15.5、Redis 7。包含迁移 005/006 升级/并发、邀请码并发兑换、JWT 撤销、配额并发预扣/重启持久、存储配额释放、每用户 worker 认领上限、账号注销与停用任务回收、全局日预算、模型并发租约、紧急停用开关、管理员用量/重置、完整上传入库 smoke（走真实 PDF 隔离子进程） |
+| `python -m pytest tests -q` | **389 passed, 51 skipped**（集成按 `DEEPRAG_IT` 门控） |
+| `DEEPRAG_IT=1 pytest tests/integration -q` | **51 passed**（164.3s）；真实 MySQL 8.0.46、Qdrant 1.15.5、Redis 7。包含迁移 005/006 升级/并发、邀请码并发兑换、JWT 撤销、配额并发预扣/重启持久、存储配额释放、每用户 worker 认领上限、账号注销与停用任务回收、全局日预算、模型并发租约、紧急停用开关、管理员用量/重置、完整上传入库 smoke（走真实 PDF 隔离子进程） |
 | 前端 `npm run lint / test / build` | 0 errors（1 既有 warning）、10 passed、构建通过 |
 | `docker compose ... config --quiet` | 本地全栈与生产模板均通过（生产模板用 `.env.production.example` 做静态解析） |
 | `bash -n scripts/ops/{backup,restore}.sh` | 通过；另见 §2.1 的真实脚本演练 |
@@ -215,6 +215,21 @@ LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真
 - `docs/V1_1_OPERATIONS.md` §5.1 新增“误删文件 / 单库 / 整机”三类恢复场景的具体命令与前置条件：
   整机恢复已在本机 staging 演练；单库 MySQL-only 与单对象/单向量恢复为使用步骤，明确标注未单独演练，
   并强调三份数据不一致时应走整机恢复。
+
+### 2.10 运行时 HTTP / 模型 / SSE 指标（2026-12-25）
+
+- `GET /api/v1/admin/observability` 新增 `runtime`：
+  - HTTP：请求总数、`2xx/3xx/4xx/5xx/other` 分类计数、延迟的 p50/p95/p99/max（最近 2000 个样本）；
+  - chat 模型：调用总数、错误数、按 purpose（generate/fast/...）的 calls/errors、在途数、延迟分位；
+  - SSE：`completed` 与 `aborted_or_failed` 计数。
+- 接入点：`request_id_middleware` 在 `finally` 记录状态/耗时（未捕获异常按 5xx 记）；`ModelUsageCallback`
+  的 start / end / error 记录模型调用（即使没有配额 collector 也会记）；流式 `event_gen` 的 `finally`
+  按是否产出 `done` 记录 SSE 完成/中断。
+- 单测 `tests/unit/test_v11_telemetry.py`：状态分桶、p50/p95/max、模型成功/失败与 purpose 统计、SSE
+  完成/中断、无 collector 时回调仍记录、reset；全量单测与真实服务集成回归通过（51 passed）。
+- 边界：**进程内**计数，单 API 进程有效，重启清零；worker 与 `alert_check` 外部进程看不到 API 内存计数；
+  没有接 Prometheus 直方图或持久化时序库，告警逻辑当前不直接消费这些 `runtime` 计数（仍用数据库/文件
+  指标）。这是最小可观测性补充，不替代实际监控系统。
 
 ## 3. 尚未完成、不能声称已通过的发布门禁
 

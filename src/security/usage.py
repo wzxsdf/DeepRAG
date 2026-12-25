@@ -171,6 +171,11 @@ class ModelUsageCallback(BaseCallbackHandler):
 
     def on_chat_model_start(self, serialized, messages, *, run_id, **kwargs):  # noqa: N802 (LangChain API)
         try:
+            from src.ops import telemetry
+            telemetry.model_call_start(str(run_id), self.purpose)
+        except Exception:
+            pass
+        try:
             collector = current_usage()
             if collector is not None:
                 collector.start(str(run_id), self.purpose, self.model, estimate_text_tokens(_message_text(messages)))
@@ -178,6 +183,11 @@ class ModelUsageCallback(BaseCallbackHandler):
             pass
 
     def on_llm_end(self, response, *, run_id, **kwargs):  # noqa: N802
+        try:
+            from src.ops import telemetry
+            telemetry.model_call_end(str(run_id), success=True, purpose=self.purpose)
+        except Exception:
+            pass
         try:
             collector = current_usage()
             if collector is None:
@@ -202,6 +212,11 @@ class ModelUsageCallback(BaseCallbackHandler):
             pass
 
     def on_llm_error(self, error, *, run_id, **kwargs):  # noqa: N802
+        try:
+            from src.ops import telemetry
+            telemetry.model_call_end(str(run_id), success=False, purpose=self.purpose)
+        except Exception:
+            pass
         try:
             collector = current_usage()
             if collector is not None:

@@ -260,9 +260,10 @@ async def list_audit(limit: int = Query(100, ge=1, le=500), admin=Depends(requir
 async def observability(admin=Depends(require_admin), mysql: MySQLStore = Depends(get_mysql)):
     """运维快照（队列/失败/磁盘/费用/备份）；不暴露任何密钥. 供人工巡检与外部监控采集."""
     from src.ops.metrics import collect_metrics, evaluate_alerts
+    from src.ops.telemetry import snapshot as runtime_telemetry
 
     metrics = await collect_metrics(mysql)
-    return {"metrics": metrics, "alerts": evaluate_alerts(metrics)}
+    return {"metrics": metrics, "alerts": evaluate_alerts(metrics), "runtime": runtime_telemetry()}
 
 
 class SwitchUpdate(BaseModel):
