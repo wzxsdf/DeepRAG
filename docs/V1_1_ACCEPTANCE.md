@@ -188,6 +188,24 @@ LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真
 - 回归：`npm run lint` 0 errors（1 既有 warning）、`npm test` **10 passed**、`npm run build` 通过。
 - 说明：升级只更新锁文件与 override，未改应用源码；镜像/CI 的 `npm ci` 使用新锁文件。
 
+### 2.8 本地开发路径回归（`docker-compose.full.yml`，2026-12-25）
+
+- 按 README 本地路径（不启用生产模板/TLS/域名/邀请码/持久配额预扣）执行
+  `docker compose -p deeprag-v11-localcheck -f docker-compose.full.yml up -d --build`：
+  api / mysql / qdrant / redis / web / worker 正常启动，`GET http://127.0.0.1:8000/health/ready` 200；
+  本地开放注册 `POST /api/v1/auth/register` 200（role=user），随后建私有 KB、presign → PUT → confirm →
+  worker 入库 → 查询 → 预览 → 删除 全链通过。
+- 首次指向仓库 `.env` 中配置的真实模型服务时，EMBEDDING 与 LITELLM 都返回 401
+  `{"code":30014,"message":"Token is invalid."}`（密钥已失效，非代码问题）；worker 把任务置 FAILED
+  并带可读 `error_msg`，没有崩溃或静默成功。为避免把失效凭据误判成代码回归，又用一份临时 compose 覆盖
+  把 EMBEDDING/LITELLM 指向本机 OpenAI 兼容假服务（不提交、不产生外部费用）重跑：
+  注册 200、role=user；创建私有 KB；presign 返回本机 `http://localhost:8000` 的 URL（本地开发预期）；
+  confirm 后 PENDING → worker 入库 INDEXED；`POST /api/v1/query`（mode=kb）回答
+  `The DeepRAG local regression token is COBALT-7421 [1].`，citations=1、grounded=true、
+  source=kb_grounded；预览 200 `application/pdf` 且以 `%PDF-` 开头（1090 B）；删除 DELETED，再取 404。
+- 结论：本地开发路径（无生产模板/TLS/邀请码/预扣）仍可跑通；真实模型供应商的本地端到端仍因 `.env`
+  密钥失效未验证——需要替换为有效密钥后重跑，真实公网/模型验收见 §3。
+
 ## 3. 尚未完成、不能声称已通过的发布门禁
 
 1. **真实公网部署**：真实域名/DNS/证书签发、外部客户端串通、端口扫描、代理真实 IP 对抗测试、Caddy+Compose 整栈启动。当前只做了配置静态校验，未在真实 Linux 服务器上起生产栈。
@@ -197,6 +215,8 @@ LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真
    不是达成值。（§2.5 已在本机 staging 完成相邻版本的镜像升级/回退与 offsite hook；GPG、真实
    Linux/生产数据量与跨版本回退仍未实测。）
 3. **真实模型费用对账**：Collector/Cost 计算、并发、预扣和账本落库有自动化；尚未拿真实供应商账单/usage 做逐调用对账。流式 usage 合理性校验仍可能把无法确认的实际用量按保守估算计。Embedding 入库按文本估算、未取 API 实际 usage。
+   本机 `.env` 的 EMBEDDING/LITELLM 密钥当前均返回 401（Token is invalid），本地真实模型问答/入库回归
+   需先换有效凭据后重跑（§2.8 用假 provider 仅验证了本地链路接线）。
 4. **镜像发布**：GHCR 工作流只在 `v*` tag 上运行；v1.1 尚未发布 tag，生产模板中的 `v1.1.0` 镜像还不存在，需先用真实版本 tag 构建或按手册提供不可变镜像。
 5. **仍缺的功能**：管理员 Web UI（当前仅 API/CLI）、用户自助公开注册/邮箱验证/找回密码、内容审核；这些不冒充 v1.1 已完成。
 6. **生产运行加固待实测**：compose 已设 `mem_limit`/`cpus`/`pids_limit` 且 `docker inspect` 证实生效（§2.5），
