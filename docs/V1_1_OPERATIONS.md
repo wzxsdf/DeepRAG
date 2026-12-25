@@ -179,10 +179,14 @@ docker compose --env-file .env.production -f docker-compose.prod.yml \
 退出码：`0` 正常、`1` 有告警（打印文本；若 `OPS_ALERT_WEBHOOK_URL` 非空会 POST 通用 JSON）、
 `2` 告警已产生但 webhook 投递失败。Webhook payload 含 `text`、`alerts`、`metrics`，可按所用
 通知服务做一层转发。建议 cron 每 5 分钟执行，备份每天执行。告警项包括：队列最老任务年龄、
-最近一小时失败任务、过期运行租约、磁盘水位、全站月费用达到 80%、备份缺失/过期。
+最近一小时失败任务、过期运行租约、磁盘水位、全站月/日费用达到 80%、备份缺失/过期。
 
 日志由 Docker `json-file` 限制为每服务 10MB × 5 个；请同时将日志转发到宿主机/集中系统。
 `request_id`、`user_id` 与状态会出现在日志中，但不要打开 provider 原始请求正文日志。
+生产 Compose 还为每个容器设置了 `mem_limit` / `cpus` / `pids_limit` 默认值（MySQL 1g、
+Redis 256m、Qdrant 1g、API 1g、worker 2g、Web 128m、Caddy 128m；worker 的 2g 用于容下
+PDF 隔离解析子进程 `PDF_PARSE_MEMORY_MB=1024` 与父进程）。可按主机容量用 `API_MEMORY_LIMIT`、
+`WORKER_MEMORY_LIMIT` 等变量覆盖。容器仍以镜像默认用户运行，未切换到非 root。
 
 ## 7. 运维处置速查
 

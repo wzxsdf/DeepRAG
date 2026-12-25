@@ -131,17 +131,49 @@ LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真
   只有一个赢家；管理员重置后用户月计数归零而全局计数与账本保留，`/admin/usage` 返回明细与
   `estimated` 标记。迁移 006 在空库/存量库升级/并发迁移测试中被记录一次。
 
+### 2.5 升级/回退与生产资源上限演练（2026-12-25，本机 staging）
+
+环境：本机 Docker Desktop，独立 project `deeprag-v11-upgrade`，同一套 `docker-compose.prod.yml`（临时随机
+密钥，未提交）。旧镜像 `deeprag-api:v1.1-stage`（`218a19b`，schema 005）→ 候选镜像
+`deeprag-api:v1.1-candidate`（本轮代码，schema 006）。bootstrap 管理员、邀请注册好友、各自 KB 作为种子
+数据，经 Caddy HTTPS（`rag.local`）校验。
+
+- **升级前**：`schema_migrations` = 001..005；`GET /api/v1/admin/ops-switches` 404（旧镜像无此接口）；
+  管理员/好友登录与各自 KB 正常。
+- **升级**：只改 `.env.production` 的 `DEEPRAG_API_IMAGE` 后 `docker compose up -d api worker`（不重建源码、
+  不手工改数据），**10.9 秒**到 `/health/ready` ready；`schema_migrations` 补上 `006`；旧数据仍在
+  （好友 `Upgrade private KB`、管理员 `Upgrade admin KB` 均可查）；新接口 `GET /admin/ops-switches` 200
+  （`model_calls=false`）。通过 HTTPS 打开紧急开关（reason=`upgrade drill`）后 `POST /api/v1/query`
+  返回 503 且 detail 含“运维紧急停用: upgrade drill”；`GET /admin/usage` 200 且 count=0；关闭开关；
+  管理员新建 `PostUpgrade KB` 成功。
+- **回退**：把 `DEEPRAG_API_IMAGE` 改回旧镜像并 `up -d api worker`，**10.9 秒**到 ready；迁移记录仍为
+  001..006（只前滚不回滚 schema），旧接口 404，但好友/管理员登录与 KB（含升级后新建的 `PostUpgrade KB`）
+  全部仍在 —— 旧镜像忽略新增的 006 表，数据未受回退影响。这是相邻本次提交之间的回退，未做真实生产
+  升级窗口/跨多版本回退演练。
+- **异机 hook**：回退后的生产栈执行 backup 并设置 `BACKUP_OFFSITE_CMD='cp -t <offsite dir>'`、
+  `BACKUP_REQUIRE_OFFSITE=1`：exit 0（19.4 秒），归档 4,659 B 同时出现在本机备份目录与 offsite 目录，
+  两份 SHA-256 相同，`last_success.json` 更新。GPG 加密因本机无 gpg 未实测。
+- **资源上限**：生产 compose 为 7 个服务设置 `mem_limit`/`cpus`/`pids_limit`（MySQL 1g/2CPU/512pids、
+  Redis 256m/0.5/256、Qdrant 1g/2/512、API 1g/2/512、worker 2g/2/512、Web 128m/0.5/128、
+  Caddy 128m/1/256，可用环境变量覆盖）；`docker compose config` 通过，`docker inspect` 实测这 7 个容器
+  HostConfig.Memory/NanoCpus/PidsLimit 与配置一致。这是资源上限生效证据，不是容量压测
+  （50 账号/5 并发/20GB 仍未压测）；容器仍以镜像默认用户（root）运行，未做非 root 切换。
+
 ## 3. 尚未完成、不能声称已通过的发布门禁
 
 1. **真实公网部署**：真实域名/DNS/证书签发、外部客户端串通、端口扫描、代理真实 IP 对抗测试、Caddy+Compose 整栈启动。当前只做了配置静态校验，未在真实 Linux 服务器上起生产栈。
 2. **生产环境备份恢复**：已在本机 staging 生产 compose 上完成 3 轮真实备份→改数据→恢复→登录/KB/
    Qdrant/对象文件验证（§2.1）；但仍需在真实 Linux 服务器、生产数据量、真实文档入库后完成
-   “引用/原文/继续入库”的恢复验收，以及 GPG 加密/异机 hook/升级回滚演练。生产 RPO/RTO 仍是目标，
-   不是达成值。
+   “引用/原文/继续入库”的恢复验收，以及 GPG 加密与真实服务器上的升级回滚演练。生产 RPO/RTO 仍是目标，
+   不是达成值。（§2.5 已在本机 staging 完成相邻版本的镜像升级/回退与 offsite hook；GPG、真实
+   Linux/生产数据量与跨版本回退仍未实测。）
 3. **真实模型费用对账**：Collector/Cost 计算、并发、预扣和账本落库有自动化；尚未拿真实供应商账单/usage 做逐调用对账。流式 usage 合理性校验仍可能把无法确认的实际用量按保守估算计。Embedding 入库按文本估算、未取 API 实际 usage。
 4. **镜像发布**：GHCR 工作流只在 `v*` tag 上运行；v1.1 尚未发布 tag，生产模板中的 `v1.1.0` 镜像还不存在，需先用真实版本 tag 构建或按手册提供不可变镜像。
 5. **仍缺的功能**：管理员 Web UI（当前仅 API/CLI）、用户自助公开注册/邮箱验证/找回密码、内容审核；这些不冒充 v1.1 已完成。
-6. **生产运行加固待实测**：资源限制/非 root/只读根文件系统等仅做了基础 `no-new-privileges`/日志限制，未在生产容器做资源压测；容量目标 50 账号/5 并发/20GB 尚未实际压测。前端依赖审计仍报告 npm 漏洞（staging 构建时 `npm ci` 输出 12 个：3 moderate、8 high、1 critical），未在本版升级处理。
+6. **生产运行加固待实测**：compose 已设 `mem_limit`/`cpus`/`pids_limit` 且 `docker inspect` 证实生效（§2.5），
+   但未做容量压测（50 账号/5 并发/20GB）；容器仍以 root 运行，未做非 root/只读根文件系统切换。
+   前端依赖审计仍报告 npm 漏洞（staging 构建时 `npm ci` 输出 12 个：3 moderate、8 high、1 critical），
+   未在本版升级处理。
 7. **WP-02 仍需如实说明的边界**：并发闸门是查询级（一次查询内的 LLM/Embedding/Rerank 都受该
    查询租约占位约束），worker 入库的 Embedding 调用不受此闸门限制（费用照常入账）；紧急停用只拦截
    新查询与新 worker 认领，已开始的查询/任务不会强制中断；并发租约按租期（默认

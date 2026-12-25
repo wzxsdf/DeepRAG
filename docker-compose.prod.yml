@@ -13,6 +13,10 @@ services:
   mysql:
     image: mysql:8.0.46
     restart: unless-stopped
+    # WP-06: 资源上限（可用 .env.production 覆盖）。避免单服务占满宿主机。
+    mem_limit: ${MYSQL_MEMORY_LIMIT:-1g}
+    cpus: "${MYSQL_CPUS:-2.0}"
+    pids_limit: 512
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-deeprag}
       MYSQL_USER: ${MYSQL_USER:-deeprag}
@@ -31,6 +35,9 @@ services:
   redis:
     image: redis:7.4-alpine
     restart: unless-stopped
+    mem_limit: ${REDIS_MEMORY_LIMIT:-256m}
+    cpus: "${REDIS_CPUS:-0.5}"
+    pids_limit: 256
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.production}
     command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD}"]
@@ -46,6 +53,9 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.15.5
     restart: unless-stopped
+    mem_limit: ${QDRANT_MEMORY_LIMIT:-1g}
+    cpus: "${QDRANT_CPUS:-2.0}"
+    pids_limit: 512
     environment:
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env.production}
     volumes:
@@ -55,6 +65,9 @@ services:
   api:
     image: ${DEEPRAG_API_IMAGE:?set DEEPRAG_API_IMAGE in .env.production}
     restart: unless-stopped
+    mem_limit: ${API_MEMORY_LIMIT:-1g}
+    cpus: "${API_CPUS:-2.0}"
+    pids_limit: 512
     env_file:
       - .env.production
     environment:
@@ -102,6 +115,10 @@ services:
   worker:
     image: ${DEEPRAG_API_IMAGE:?set DEEPRAG_API_IMAGE in .env.production}
     restart: unless-stopped
+    # worker 需要容下 PDF 隔离解析子进程（PDF_PARSE_MEMORY_MB=1024）+ 父进程。
+    mem_limit: ${WORKER_MEMORY_LIMIT:-2g}
+    cpus: "${WORKER_CPUS:-2.0}"
+    pids_limit: 512
     env_file:
       - .env.production
     command: ["python", "-m", "apps.worker.runner"]
@@ -140,6 +157,9 @@ services:
   web:
     image: ${DEEPRAG_WEB_IMAGE:?set DEEPRAG_WEB_IMAGE in .env.production}
     restart: unless-stopped
+    mem_limit: ${WEB_MEMORY_LIMIT:-128m}
+    cpus: "${WEB_CPUS:-0.5}"
+    pids_limit: 128
     expose:
       - "80"
     security_opt:
@@ -149,6 +169,9 @@ services:
   caddy:
     image: caddy:2.10.2-alpine
     restart: unless-stopped
+    mem_limit: ${CADDY_MEMORY_LIMIT:-128m}
+    cpus: "${CADDY_CPUS:-1.0}"
+    pids_limit: 256
     environment:
       DEEP_RAG_DOMAIN: ${DEEP_RAG_DOMAIN:?set DEEP_RAG_DOMAIN}
       ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL}

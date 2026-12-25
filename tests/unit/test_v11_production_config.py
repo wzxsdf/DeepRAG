@@ -80,3 +80,24 @@ def test_account_helper_rules():
     assert validate_password("short") is not None
     assert validate_password("x" * 73) is not None
     assert validate_password("long-enough-pass") is None
+
+
+def test_production_compose_sets_resource_limits_and_only_caddy_publishes_ports():
+    yaml = pytest.importorskip("yaml")
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "docker-compose.prod.yml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    services = data["services"]
+    for name in ("mysql", "redis", "qdrant", "api", "worker", "web", "caddy"):
+        svc = services[name]
+        assert svc.get("mem_limit"), f"{name} 缺少 mem_limit"
+        assert svc.get("cpus"), f"{name} 缺少 cpus"
+        assert svc.get("pids_limit"), f"{name} 缺少 pids_limit"
+        assert svc.get("logging"), f"{name} 缺少日志轮转"
+    # only the reverse proxy may publish host ports; data/api/web stay internal
+    for name, svc in services.items():
+        if name == "caddy":
+            assert svc.get("ports")
+        else:
+            assert "ports" not in svc, f"{name} 不应发布宿主机端口"
