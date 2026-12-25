@@ -127,7 +127,7 @@ def test_real_schema_splits_into_intact_statements():
     stmts = cli_db.schema_statements()
     tables = [s for s in stmts if s.upper().startswith("CREATE TABLE")]
     indexes = [s for s in stmts if s.upper().startswith("CREATE INDEX")]
-    assert (len(tables), len(indexes)) == (17, 9)  # v1.1:+5 identity/audit/quota tables
+    assert (len(tables), len(indexes)) == (19, 9)  # v1.1:+5 identity/audit/quota +2 runtime-control tables
     assert all("--" not in s for s in stmts)
     # 回归: 注释"运行时主用表; 20261204自包含化"曾把这张表的CREATE从中间切开
     conv = next(s for s in tables if "conversation_messages (" in s)
@@ -137,20 +137,20 @@ def test_real_schema_splits_into_intact_statements():
 def test_init_db_on_fresh_database_creates_everything():
     mysql = FakeMySQL()
     result = _run(cli_db.init_db(mysql))
-    assert len(result["created"]) == 26 and not result["existing"] and not result["altered"]
+    assert len(result["created"]) == 28 and not result["existing"] and not result["altered"]
     assert not result["failed"]
     assert result["runtime"] == ["UserRepository", "ConversationRepository", "KBRepository",
                                  "DocumentRepository"]
     assert "conversation_messages" in mysql.tables and "idx_conv_user" in mysql.indexes
-    assert result["migrated"] == ["001", "002", "003", "004", "005"], "迁移001~005必须全部记录为已应用"
+    assert result["migrated"] == ["001", "002", "003", "004", "005", "006"], "迁移001~006必须全部记录为已应用"
 
 
 def test_init_db_is_idempotent():
     mysql = FakeMySQL()
     first = _run(cli_db.init_db(mysql))
     second = _run(cli_db.init_db(mysql))
-    assert len(first["created"]) == 26
-    assert second["created"] == [] and len(second["existing"]) == 26
+    assert len(first["created"]) == 28
+    assert second["created"] == [] and len(second["existing"]) == 28
     assert second["altered"] == [] and second["failed"] == []
     assert second["migrated"] == [], "已应用的迁移不得重复执行"
 

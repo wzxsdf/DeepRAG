@@ -40,12 +40,14 @@ async def collect_metrics(mysql: Any) -> dict:
     expired = await mysql.fetchrow(
         "SELECT COUNT(*) AS c FROM indexing_jobs WHERE status='RUNNING' "
         "AND (lease_expires_at IS NULL OR lease_expires_at < NOW())")
-    month = datetime.now(timezone.utc).strftime("%Y%m")
+    now = datetime.now(timezone.utc)
+    month, day = now.strftime("%Y%m"), now.strftime("%Y%m%d")
     costs = await mysql.fetch(
-        "SELECT counter_key, used_value FROM quota_counters WHERE counter_key IN (%s,%s)",
-        f"mc:global:{month}", f"mq:global:{month}")
+        "SELECT counter_key, used_value FROM quota_counters WHERE counter_key IN (%s,%s,%s)",
+        f"mc:global:{month}", f"mq:global:{month}", f"mc:global:day:{day}")
     counters = {r["counter_key"]: int(r["used_value"]) for r in costs}
     global_cost = counters.get(f"mc:global:{month}", 0)
+    global_daily_cost = counters.get(f"mc:global:day:{day}", 0)
     summary = {
         "collected_at": datetime.now(timezone.utc).isoformat(),
         "app_env": s.app_env,
@@ -55,6 +57,8 @@ async def collect_metrics(mysql: Any) -> dict:
         "expired_running_leases": int((expired or {}).get("c", 0)),
         "global_monthly_cost_micros": global_cost,
         "global_monthly_cost_limit_micros": s.global_monthly_cost_budget_micros,
+        "global_daily_cost_micros": global_daily_cost,
+        "global_daily_cost_limit_micros": s.global_daily_cost_budget_micros,
         "disk": disk,
         "pending_age_threshold_seconds": s.ops_alert_pending_age_seconds,
         "failed_jobs_threshold": s.ops_alert_failed_jobs_last_hour,
@@ -94,6 +98,10 @@ def evaluate_alerts(metrics: dict) -> list[str]:
     used = metrics.get("global_monthly_cost_micros", 0)
     if limit > 0 and used >= int(limit * 0.8):
         alerts.append(f"全站月费用已达预算的 {int(used / limit * 100)}%")
+    daily_limit = metrics.get("global_daily_cost_limit_micros", 0)
+    daily_used = metrics.get("global_daily_cost_micros", 0)
+    if daily_limit > 0 and daily_used >= int(daily_limit * 0.8):
+        alerts.append(f"全站日费用已达预算的 {int(daily_used / daily_limit * 100)}%")
     backup = metrics.get("backup", {})
     if not backup.get("ok"):
         alerts.append(f"备份状态异常: {backup.get('reason')}")

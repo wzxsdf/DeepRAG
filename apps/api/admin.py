@@ -21,6 +21,7 @@ from src.security.accounts import (
     validate_password,
 )
 from src.security.auth import hash_password, require_admin
+from src.security.ops_switches import KNOWN_SWITCHES, get_switch, list_switches, set_switch
 from src.security.quotas import QuotaService
 from src.storage.mysql import MySQLStore
 from src.storage.repositories_v11 import (
@@ -227,6 +228,27 @@ async def put_user_quota(user_id: str, req: QuotaUpdate, admin=Depends(require_a
     return {"user_id": user_id, "overrides": stored, **(await QuotaService(mysql).snapshot(user_id))}
 
 
+@router.post("/users/{user_id}/quota/reset")
+async def reset_user_quota_counters(user_id: str, admin=Depends(require_admin),
+                                    mysql: MySQLStore = Depends(get_mysql)):
+    """重置该用户的配额计数（速率/日/月请求、token、费用），不动全局计数与用量账本."""
+    if not await AccountAdminRepository(mysql).get(user_id):
+        raise HTTPException(404, "用户不存在")
+    svc = QuotaService(mysql)
+    removed = await svc.reset_user_counters(user_id)
+    await _audit(mysql, admin["user_id"], "quota.reset_counters", target_type="user", target_id=user_id,
+                 details={"counters_removed": removed})
+    return {"user_id": user_id, "counters_reset": removed, **(await svc.snapshot(user_id))}
+
+
+@router.get("/usage")
+async def recent_usage(limit: int = Query(100, ge=1, le=500), user_id: str | None = None,
+                       admin=Depends(require_admin), mysql: MySQLStore = Depends(get_mysql)):
+    """最近用量账本明细（可按用户过滤）：用途/模型/输入输出 token/估算费用/是否估算."""
+    items = await QuotaService(mysql).recent_usage(user_id, limit)
+    return {"items": items, "count": len(items)}
+
+
 @router.get("/audit")
 async def list_audit(limit: int = Query(100, ge=1, le=500), admin=Depends(require_admin),
                      mysql: MySQLStore = Depends(get_mysql)):
@@ -241,6 +263,30 @@ async def observability(admin=Depends(require_admin), mysql: MySQLStore = Depend
 
     metrics = await collect_metrics(mysql)
     return {"metrics": metrics, "alerts": evaluate_alerts(metrics)}
+
+
+class SwitchUpdate(BaseModel):
+    enabled: bool
+    reason: str | None = Field(default=None, max_length=200)
+
+
+@router.get("/ops-switches")
+async def ops_switches(admin=Depends(require_admin), mysql: MySQLStore = Depends(get_mysql)):
+    return {"switches": await list_switches(mysql)}
+
+
+@router.put("/ops-switches/{name}")
+async def update_ops_switch(name: str, req: SwitchUpdate, admin=Depends(require_admin),
+                            mysql: MySQLStore = Depends(get_mysql)):
+    """即时切换运维开关（当前支持 model_calls：停用全部付费模型调用）。写审计."""
+    if name not in KNOWN_SWITCHES:
+        raise HTTPException(404, "未知开关")
+    before = await get_switch(mysql, name)
+    after = await set_switch(mysql, name, req.enabled, admin["user_id"], req.reason)
+    await _audit(mysql, admin["user_id"], "ops_switch.update", target_type="ops_switch", target_id=name,
+                 details={"enabled": after["enabled"], "previous": before["enabled"],
+                          "reason": after.get("reason")})
+    return after
 
 
 @router.get("/whoami")

@@ -19,6 +19,7 @@
 import asyncio
 import os
 import socket
+import time
 import uuid
 from typing import Any
 
@@ -316,6 +317,21 @@ class IngestionWorker:
 
     async def run_once(self) -> bool:
         """认领并处理一条任务. False=本轮无可执行任务(调用方按poll间隔休眠)."""
+        # 运维紧急停用：不再认领新任务（即不再发起 Embedding 计费）。已认领的在途任务
+        # 仍会跑完/按租约回收，管理员需要立即止损时可同时再停用相关账号。
+        from src.security.ops_switches import ModelCallsDisabledError, ensure_model_calls_enabled
+
+        mysql = await self._db()
+        try:
+            await ensure_model_calls_enabled(mysql)
+        except ModelCallsDisabledError as e:
+            now = time.monotonic()
+            if now - getattr(self, "_emergency_stop_log_at", 0.0) >= 60:
+                from src.core.logging import log
+
+                log.warning("worker_emergency_stop", reason=str(e)[:160])
+                self._emergency_stop_log_at = now
+            return False
         job = await self.claim_next()
         if not job:
             return False

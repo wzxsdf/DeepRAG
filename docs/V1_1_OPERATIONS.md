@@ -77,6 +77,13 @@ curl -s -X POST https://rag.example.com/api/v1/admin/invites \
   记忆向量，最后删除用户行；`audit_logs` 与 `usage_ledger`（成本/审计证据）保留。不能删除
   自己或最后一个活跃管理员。账号先停用，中途失败后重试安全。
 - `GET/PUT /admin/users/{id}/quota`：查看用量/覆盖 `updates_per_minute,daily_queries,monthly_queries,monthly_tokens,monthly_cost_micros,max_storage_bytes,max_documents,max_kbs,max_pending_jobs`；PUT 中省略保留，`null` 恢复默认，`0` 表示停用该上限。
+- `POST /admin/users/{id}/quota/reset`：删除该用户的速率/日/月请求、token、费用计数器（授予新额度），
+  不动全局计数与 `usage_ledger`；写 `quota.reset_counters` 审计。
+- `GET /admin/usage?user_id=<可选>&limit=100`：最近 `usage_ledger` 明细（用途/模型/token/费用/是否估算）。
+- `GET /admin/ops-switches`、`PUT /admin/ops-switches/model_calls`：
+  `{"enabled":true,"reason":"..."}` 立即停用全部付费模型调用（`/query`、`/query/stream` 在预扣与调用前
+  返回 503；worker 不再认领新入库任务），`enabled:false` 恢复；写入 `ops_switch.update` 审计。
+  已开始的查询/任务不会强制中断，必要时同时停用相关账号。
 - `DELETE /admin/invites/{id}`、`GET /admin/audit`、`GET /admin/observability`。
 
 ## 4. 配额与成本行为
@@ -87,6 +94,14 @@ curl -s -X POST https://rag.example.com/api/v1/admin/invites \
   LLM（流式按供应方 usage 的合理性校验，异常时保守估算）与 Embedding/Rerank 估算结算。
   请求异常且没有采集到事件时保留预扣，避免超支；结算失败只告警，不回滚已经给出的答案。
 - 费用以“微元”为单位（`1_000_000 = ¥1`）。`USAGE_PRICE_TABLE_JSON` 的精确模型名或 `*` 兜底价生效；模型名不在表中时费用按 0 记录，因此请配置 `*` 并定期核对供应商账单。
+- 全站预算：`GLOBAL_MONTHLY_COST_BUDGET_MICROS` 与 `GLOBAL_DAILY_COST_BUDGET_MICROS`（0=不启用）
+  同时生效；预扣与实际结算都计入日/月全局计数器，超限在调用模型前返回 429
+  `global_daily_budget`/`global_budget`。observability 在日或月费用达到预算 80% 时告警。
+- 并发：`MODEL_MAX_CONCURRENT_QUERIES`（0=不启用；生产模板示例 5）是查询级全局闸门。每个查询持有一条
+  MySQL 租约（默认 `QUERY_DEADLINE_SECONDS + 60` 秒到期），超限返回 429 `model_concurrency`；
+  结算/失败/超时都会释放。worker 的入库 Embedding 不占该查询闸门但费用照常入账。
+- 紧急停用：管理员把 `ops_switches.model_calls` 置 1 即停用新查询与新 worker 认领（无需重启），
+  恢复时置 0 并写明 reason；`GET /admin/ops-switches` 可查看当前状态与审计。
 - 入库 worker 的 Embedding 用量记入知识库 owner 的账本；它不占用查询预扣，但会消耗用户月度
   token/费用预算，影响后续问答。
 - 用户存储/文档/待处理任务配额在 `production` 生效，presign 与 confirm 都检查；confirm 用
@@ -176,6 +191,7 @@ docker compose --env-file .env.production -f docker-compose.prod.yml \
 | `/health/ready` 503 | 读 API/MySQL/Qdrant/对象卷日志 | 依赖恢复后会自动 ready；确认磁盘/凭据/容器状态，不盲目重启循环 |
 | 入库队列积压 | 看 `/admin/observability` 最老年龄与失败数 | worker 崩溃就重启；坏 PDF 看任务 error；临时提高 worker 并发前先核对资源 |
 | 全局费用到 80% | 看账本与供应商用量 | 调低用户额度或暂停非必要用户；不删除用量证据；费用硬顶会阻止新查询 |
+| 供应商故障/成本失控需立刻止损 | `PUT /admin/ops-switches/model_calls` 置 `enabled:true` 并写原因 | 新查询 503、worker 不再认领新任务；已开始的请求/任务不会中断，必要时同时停用账号；恢复时置 false |
 | 存储水位告警 | 释放旧上传/备份，确认 no orphan | 90% 后新上传被拒；已入库仍可读；不要把阈值设为 0 |
 | 用户疑似滥用 | 管理员停用该账号（立即撤销 JWT/MCP） | 保留审计日志；必要时取消/清理其待处理任务；按事件流程通报 |
 | 用户要求注销/需彻底删除数据 | 先备份，再由另一名管理员 `DELETE /admin/users/{id}` | 任务随停用取消；私有 KB/上传文档/向量/对象/会话/配额覆盖/记忆被删除；审计与用量账本保留；不能删自己或最后活跃管理员 |

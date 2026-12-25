@@ -2,26 +2,26 @@
 
 > 记录日期：2026-12-25
 > 代码基线：`main`（v1.0.1 之后的对公网硬化改动；尚未打 v1.1 tag）
-> 结论：**六个 P0 工作包主体已实现并通过本机自动化验证与本机生产 compose staging 演练（含真实备份恢复）；WP-02 的并发上限/全局日预算/紧急停用开关等子项仍缺（§3），M1 真实公网验收尚未通过，不能把本页当作正式发布验收。**
+> 结论：**六个 P0 工作包已实现并通过本机自动化验证与本机生产 compose staging 演练（含真实备份恢复）；WP-02 已补齐查询级并发租约、全局日预算、紧急停用开关、重置计数与最近用量接口。M1 真实公网验收尚未通过，不能把本页当作正式发布验收。**
 
 ## 1. 已实现
 
 | 工作包 | 实现 |
 |---|---|
 | WP-01 公网入口与配置 | 独立 `docker-compose.prod.yml` + Caddy（自动 TLS、HSTS/CSP、仅 80/443、内部网络）；`PUBLIC_BASE_URL` 驱动本地上传 URL；可信代理头按生产 profile 开启；`APP_ENV=production` 启动校验拒绝占位密钥/默认口令/开放注册/localhost/演示数据/无预算或价格表；CI 校验生产 compose；tag 触发的 GHCR 镜像发布工作流。本地 `docker-compose.full.yml` 不改。 |
-| WP-02 持久配额与成本 | 迁移 `005`：`user_quota_overrides`、`quota_counters`、`usage_ledger`；生产查询按用户/全局预扣月 token/费用与请求数，结束按实际 usage 结算，失败保留预扣；流式/非流式/重试/Agent/Embedding/Rerank 接入采集；管理员可查看/覆盖额度；全站月费用硬顶与 80% 告警。 |
+| WP-02 持久配额与成本 | 迁移 `005`：`user_quota_overrides`、`quota_counters`、`usage_ledger`；迁移 `006`：`ops_switches`、`model_call_leases`。生产查询按用户/全局预扣月 token/费用与请求数，结束按实际 usage 结算，失败保留预扣；流式/非流式/重试/Agent/Embedding/Rerank 接入采集；全站月/日费用硬顶与 80% 告警；查询级模型并发上限（MySQL 租约、到期自动回收、429 `model_concurrency`）；管理员紧急停用 `model_calls` 开关（即时生效，无需重启；查询入口 503、worker 不再认领新任务）；管理员可查看当前用量、最近账本明细、覆盖额度、重置用户计数（审计）。 |
 | WP-03 上传/解析边界 | 每用户存储/文档/待处理任务/KB 配额与磁盘水位；presign 检查，confirm 在每用户 MySQL 命名锁内复检；本地预览 `FileResponse` 流式/Range；PDF 在可杀子进程解析（墙钟超时、页数/提取字符上限、POSIX CPU/内存 rlimit）；worker 可配并发与每用户活跃任务上限；停用/注销账号时取消其任务，worker 预检与发布事务均拒绝已停用的 owner/uploader。 |
 | WP-04 账号/管理员/审计 | `users.role/is_active/token_version`；邀请码哈希存储、邮件绑定、过期/次数/撤销、并发单赢家；`invite_codes`、`audit_logs`；管理员 API 用户列表/启禁用/角色/重置密码/**注销用户及数据**/邀请/审计/配额；`deeprag admin bootstrap`；禁用/重置/改密撤销旧 JWT 与 MCP；普通用户不能访问 `/metrics` 或 `/admin/*`。 |
 | WP-05 备份恢复 | `src.ops.qdrant_backup` 原生快照流；`scripts/ops/backup.sh` 停写一致点备份 MySQL/Qdrant/对象卷并生成清单/SHA256、可选 GPG 加密、异机 hook、保留清理、成功标记；`scripts/ops/restore.sh` 校验、恢复三份数据、清 Redis、启动并等 ready。 |
-| WP-06 可观测性与 runbook | `src.ops.metrics` 采集队列/最老任务/失败/过期租约/月费用/磁盘/备份；`python -m src.ops.alert_check` 输出告警并可 POST webhook；管理员 `GET /api/v1/admin/observability`；Caddy/容器日志轮转、no-new-privileges；[部署与运维手册](V1_1_OPERATIONS.md)。 |
+| WP-06 可观测性与 runbook | `src.ops.metrics` 采集队列/最老任务/失败/过期租约/月费用/日费用/磁盘/备份；`python -m src.ops.alert_check` 输出告警并可 POST webhook；管理员 `GET /api/v1/admin/observability`；Caddy/容器日志轮转、no-new-privileges；[部署与运维手册](V1_1_OPERATIONS.md)。 |
 
 ## 2. 本机实测
 
 | 检查 | 结果 |
 |---|---|
 | `ruff check src apps tests` | 通过 |
-| `python -m pytest tests -q` | **384 passed, 47 skipped**（集成按 `DEEPRAG_IT` 门控） |
-| `DEEPRAG_IT=1 pytest tests/integration -q` | **47 passed**（141.6s）；真实 MySQL 8.0.46、Qdrant 1.15.5、Redis 7。包含迁移 005 升级/并发、邀请码并发兑换、JWT 撤销、配额并发预扣/重启持久、存储配额释放、每用户 worker 认领上限、账号注销与停用任务回收、完整上传入库 smoke（走真实 PDF 隔离子进程） |
+| `python -m pytest tests -q` | **384 passed, 51 skipped**（集成按 `DEEPRAG_IT` 门控） |
+| `DEEPRAG_IT=1 pytest tests/integration -q` | **51 passed**（160.6s）；真实 MySQL 8.0.46、Qdrant 1.15.5、Redis 7。包含迁移 005/006 升级/并发、邀请码并发兑换、JWT 撤销、配额并发预扣/重启持久、存储配额释放、每用户 worker 认领上限、账号注销与停用任务回收、全局日预算、模型并发租约、紧急停用开关、管理员用量/重置、完整上传入库 smoke（走真实 PDF 隔离子进程） |
 | 前端 `npm run lint / test / build` | 0 errors（1 既有 warning）、10 passed、构建通过 |
 | `docker compose ... config --quiet` | 本地全栈与生产模板均通过（生产模板用 `.env.production.example` 做静态解析） |
 | `bash -n scripts/ops/{backup,restore}.sh` | 通过；另见 §2.1 的真实脚本演练 |
@@ -103,6 +103,34 @@ LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真
   uploader 在预检/发布事务两个路径均不发布，`_publish_success` 返回 `OWNER_DISABLED` 并回滚。
   可选 `agent_memory` 清理只做了离线单测（默认 `MEMORY_LONG_TERM_ENABLED=false`）。
 
+### 2.4 WP-02 运行控制补齐（迁移 006，真实 MySQL 集成）
+
+- **全站日费用预算**：`GLOBAL_DAILY_COST_BUDGET_MICROS`（0=不启用）与全站月预算同时生效。
+  预扣时同时计入 `mc:global:day:{YYYYMMDD}` 与 `mc:global:{YYYYMM}` 计数；`settle_query` 按实际
+  费用多退少补，失败请求保留预扣；worker 的 `record_usage` 也计入日/月全局计数。超限在调用模型前
+  返回 429 `global_daily_budget` / `global_budget`；observability 采集日费用并在达到 80% 时告警。
+- **紧急停用开关**：`ops_switches` 表中 `model_calls` 行；管理员 `GET /api/v1/admin/ops-switches`、
+  `PUT /api/v1/admin/ops-switches/model_calls`（`{"enabled":true,"reason":"..."}`）即时切换并写
+  `ops_switch.update` 审计。`/query`、`/query/stream` 在预扣与任何模型调用之前检查：开启时返回
+  503（含原因），不写账本/不扣配额；worker 的 `run_once` 在认领前检查，开启时不再认领新入库任务
+  （因此不再发起 Embedding 计费）。无该行时默认开启服务。
+- **查询级模型并发上限**：`MODEL_MAX_CONCURRENT_QUERIES`（0=不启用；生产模板示例为 5）。开始查询时
+  在同一事务内取得全局 `sem:query` 锁并维护 `model_call_leases`（带 `expires_at`），超过上限返回
+  429 `model_concurrency`；成功/失败/超时结算都会释放租约，进程崩溃遗留的过期租约在下次准入时
+  自动回收。锁顺序为 `sem:query → global_day → global → user cost → user tokens → ...`，结算与
+  `record_usage` 也按此顺序加锁，避免并发首次建计数器死锁。
+- **管理员用量/重置**：`GET /api/v1/admin/usage?user_id=&limit=` 返回最近 `usage_ledger` 明细
+  （用途/模型/输入输出 token/费用/是否估算/request_id/时间）；`POST /api/v1/admin/users/{id}/quota/reset`
+  删除该用户维度的 `quota_counters`（速率/请求/token/费用）并写 `quota.reset_counters` 审计，
+  不动全局计数与 `usage_ledger`（重置额度不等于改写费用历史）。
+- **实测**（`tests/integration/test_v11_runtime_controls_real_mysql.py`，真实 MySQL 8.0.46）：
+  紧急停用开启后 `_begin_query_accounting` 在 dev/production 两路径都 503、账本 0 行、worker
+  `run_once` 返回 False 且 PENDING 任务不被认领，关闭后恢复；日预算 1500、预扣 1000 时第一笔
+  500 实际费用后第二用户被 `global_daily_budget` 拒绝，结算/`record_usage` 后日、月计数一致；
+  并发上限 1 时第二个 begin 被 `model_concurrency` 拒绝，结算释放、过期租约回收、两个并发 begin
+  只有一个赢家；管理员重置后用户月计数归零而全局计数与账本保留，`/admin/usage` 返回明细与
+  `estimated` 标记。迁移 006 在空库/存量库升级/并发迁移测试中被记录一次。
+
 ## 3. 尚未完成、不能声称已通过的发布门禁
 
 1. **真实公网部署**：真实域名/DNS/证书签发、外部客户端串通、端口扫描、代理真实 IP 对抗测试、Caddy+Compose 整栈启动。当前只做了配置静态校验，未在真实 Linux 服务器上起生产栈。
@@ -114,9 +142,11 @@ LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真
 4. **镜像发布**：GHCR 工作流只在 `v*` tag 上运行；v1.1 尚未发布 tag，生产模板中的 `v1.1.0` 镜像还不存在，需先用真实版本 tag 构建或按手册提供不可变镜像。
 5. **仍缺的功能**：管理员 Web UI（当前仅 API/CLI）、用户自助公开注册/邮箱验证/找回密码、内容审核；这些不冒充 v1.1 已完成。
 6. **生产运行加固待实测**：资源限制/非 root/只读根文件系统等仅做了基础 `no-new-privileges`/日志限制，未在生产容器做资源压测；容量目标 50 账号/5 并发/20GB 尚未实际压测。前端依赖审计仍报告 npm 漏洞（staging 构建时 `npm ci` 输出 12 个：3 moderate、8 high、1 critical），未在本版升级处理。
-7. **WP-02 尚缺的交付子项**：模型端点并发上限、全局日费用预算（当前只有全局**月**费用硬顶）、
-   运维紧急停用/恢复开关、管理员重置计数与最近用量明细接口仍未实现。目前自动防护依赖每用户
-   月额度/费用与全局月费用预算；供应商事故时只能临时调低额度或停用用户来止损。
+7. **WP-02 仍需如实说明的边界**：并发闸门是查询级（一次查询内的 LLM/Embedding/Rerank 都受该
+   查询租约占位约束），worker 入库的 Embedding 调用不受此闸门限制（费用照常入账）；紧急停用只拦截
+   新查询与新 worker 认领，已开始的查询/任务不会强制中断；并发租约按租期（默认
+   `QUERY_DEADLINE_SECONDS + 60`）过期为上限，长于该租期的停滞请求提前释放可能多放行。尚未与
+   真实供应商账单做逐调用对账（§3.3）。
 
 ## 4. 当前状态
 

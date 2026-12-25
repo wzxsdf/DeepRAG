@@ -147,6 +147,10 @@ class Settings(BaseSettings):
     query_monthly_cost_budget_micros: int = 0
     # 全站月费用硬上限（0=不启用）. 微元: 1_000_000 = ¥1.
     global_monthly_cost_budget_micros: int = 0
+    # 全站每日费用硬上限（0=不启用）. 对每用户月额度和全站月预算形成更快的熔断.
+    global_daily_cost_budget_micros: int = 0
+    # 查询级模型并发上限（0=不启用）: 用 MySQL 租约计数, 进程崩溃后租约到期自动释放.
+    model_max_concurrent_queries: int = 0
     # 查询开始时预扣的 token/费用预算，结束后按实际用量多退少补；异常时保留预扣防止超支.
     query_reserve_tokens: int = 20000
     query_reserve_cost_micros: int = 500000

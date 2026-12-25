@@ -136,6 +136,16 @@ async def _begin_query_accounting(mysql, user_id: str):
     """生产 profile 走持久配额/账本；本地开发保留 v1.0 的轻量进程内限流。"""
     from apps.api.ratelimit import enforce_query_quota
     from src.core.config import get_settings
+    from src.security.ops_switches import ModelCallsDisabledError, ensure_model_calls_enabled
+
+    # 运维紧急停用：所有环境、在调用任何付费模型前拒绝（不消耗配额、不写账本）。
+    try:
+        await ensure_model_calls_enabled(mysql)
+    except ModelCallsDisabledError as e:
+        detail = "服务暂时停止模型调用（运维紧急停用）"
+        if e.reason:
+            detail += f": {e.reason}"
+        raise HTTPException(503, detail) from None
 
     if (get_settings().app_env or "development").lower() != "production":
         enforce_query_quota(user_id)

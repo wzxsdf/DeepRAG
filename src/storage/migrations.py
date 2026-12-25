@@ -188,12 +188,33 @@ async def _m005_v11_identity_usage(mysql) -> None:
         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
 
 
+async def _m006_v11_runtime_controls(mysql) -> None:
+    """v1.1: 运维紧急停用开关 + 查询级模型并发租约.
+
+    开关持久化在 MySQL（管理员 API 可即时切换，无需重启）；并发租约带 expires_at，
+    进程崩溃/请求异常未释放时到期自动回收。
+    """
+    await mysql.execute(
+        "CREATE TABLE IF NOT EXISTS ops_switches ("
+        " name VARCHAR(64) PRIMARY KEY, enabled TINYINT(1) NOT NULL DEFAULT 0,"
+        " reason VARCHAR(255) NULL, updated_by VARCHAR(50) NULL,"
+        " updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+    await mysql.execute(
+        "CREATE TABLE IF NOT EXISTS model_call_leases ("
+        " lease_id VARCHAR(64) PRIMARY KEY, user_id VARCHAR(50) NULL,"
+        " kind VARCHAR(20) NOT NULL DEFAULT 'query', acquired_at DATETIME NOT NULL,"
+        " expires_at DATETIME NOT NULL, INDEX idx_model_lease_expires (expires_at)"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+
+
 MIGRATIONS: list[Migration] = [
     Migration("001", "upload_tickets: 上传票据表(归属/幂等/过期)", _m001_upload_tickets),
     Migration("002", "indexing_jobs租约列(attempts/worker/lease/退避)", _m002_job_lease_columns),
     Migration("003", "conversation_messages.metadata(历史引用恢复)", _m003_message_metadata),
     Migration("004", "cache_epochs: 查询缓存跨进程世代(失效权威)", _m004_cache_epochs),
     Migration("005", "v1.1 身份管理/审计/配额覆盖/用量账本", _m005_v11_identity_usage),
+    Migration("006", "v1.1 运维紧急停用开关 + 模型并发租约", _m006_v11_runtime_controls),
 ]
 
 

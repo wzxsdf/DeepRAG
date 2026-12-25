@@ -548,7 +548,7 @@ def test_full_pass_on_upgraded_old_db(it_loop_run, it_fresh_db, it_settings, fak
     run(it_downgrade_040(store))   # 0.4.0旧结构(缺租约列/票表/metadata, 迁移记录清空)
     from src.storage.migrations import apply_pending_migrations
     done = run(apply_pending_migrations(store))   # 真实升级路径: 补齐三迁移(升级必须先于worker启动)
-    assert done == ["001", "002", "003", "004", "005"]
+    assert done == ["001", "002", "003", "004", "005", "006"]
     _full_pass(store, run, it_settings, monkeypatch)
 
 

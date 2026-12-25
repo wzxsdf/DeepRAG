@@ -90,6 +90,25 @@ CREATE TABLE IF NOT EXISTS quota_counters (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- v1.1 运维紧急停用开关（迁移006）：管理员 API 可即时切换，无需重启.
+CREATE TABLE IF NOT EXISTS ops_switches (
+    name VARCHAR(64) PRIMARY KEY,
+    enabled TINYINT(1) NOT NULL DEFAULT 0,
+    reason VARCHAR(255) NULL,
+    updated_by VARCHAR(50) NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- v1.1 查询级模型并发租约（迁移006）：计数串行化 + 到期自动回收.
+CREATE TABLE IF NOT EXISTS model_call_leases (
+    lease_id VARCHAR(64) PRIMARY KEY,
+    user_id VARCHAR(50) NULL,
+    kind VARCHAR(20) NOT NULL DEFAULT 'query',
+    acquired_at DATETIME NOT NULL,
+    expires_at DATETIME NOT NULL,
+    INDEX idx_model_lease_expires (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- 知识库
 CREATE TABLE IF NOT EXISTS knowledge_bases (
     id VARCHAR(50) PRIMARY KEY,

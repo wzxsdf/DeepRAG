@@ -35,6 +35,8 @@ class QueryReservation:
     reserved_tokens: int
     reserved_cost: int
     settled: bool = False
+    global_day_cost_key: str | None = None
+    lease_id: str | None = None
 
 
 _OVERRIDE_COLS = (
@@ -138,15 +140,21 @@ class QuotaService:
             "tokens": f"mt:u:{user_id}:{month}",
             "cost": f"mc:u:{user_id}:{month}",
             "global": f"mc:global:{month}",
+            "global_day": f"mc:global:day:{day}",
         }
         request_id = request_id or uuid.uuid4().hex
+        concurrency_limit = max(0, int(getattr(s, "model_max_concurrent_queries", 0) or 0))
+        lease_id = uuid.uuid4().hex
         async with self._m.dedicated_conn() as conn:
             await conn.begin()
             try:
                 lim = await self._limits(conn, user_id, s)
+                if concurrency_limit:
+                    # Serialize slot counting across API processes (first lock in fixed order).
+                    await self._lock_counter(conn, "sem:query")
                 # Fixed lock order (global → per-user) avoids cross-user deadlocks.
                 used = {}
-                for name in ("global", "cost", "tokens", "month", "day", "rate"):
+                for name in ("global_day", "global", "cost", "tokens", "month", "day", "rate"):
                     used[name] = await self._lock_counter(conn, keys[name])
                 if lim["updates_per_minute"] > 0 and used["rate"] >= lim["updates_per_minute"]:
                     raise QuotaExceededError("rate_limited", "查询过于频繁，请稍后再试", 60)
@@ -156,7 +164,8 @@ class QuotaService:
                     raise QuotaExceededError("monthly_quota", "本月查询额度已用完", 3600)
                 reserve_tokens = max(0, int(s.query_reserve_tokens))
                 reserve_cost = max(0, int(s.query_reserve_cost_micros)) if (
-                    lim["monthly_cost"] > 0 or s.global_monthly_cost_budget_micros > 0) else 0
+                    lim["monthly_cost"] > 0 or s.global_monthly_cost_budget_micros > 0
+                    or s.global_daily_cost_budget_micros > 0) else 0
                 if lim["monthly_tokens"] > 0 and used["tokens"] + reserve_tokens > lim["monthly_tokens"]:
                     raise QuotaExceededError("monthly_tokens", "本月模型 token 额度不足，请稍后再试", 3600)
                 if lim["monthly_cost"] > 0 and used["cost"] + reserve_cost > lim["monthly_cost"]:
@@ -164,6 +173,18 @@ class QuotaService:
                 if (int(s.global_monthly_cost_budget_micros) > 0
                         and used["global"] + reserve_cost > int(s.global_monthly_cost_budget_micros)):
                     raise QuotaExceededError("global_budget", "服务本月费用额度已用尽，请稍后再试", 3600)
+                if (int(s.global_daily_cost_budget_micros) > 0
+                        and used["global_day"] + reserve_cost > int(s.global_daily_cost_budget_micros)):
+                    raise QuotaExceededError("global_daily_budget", "服务今日费用额度已用尽，请明天再来", 3600)
+                if concurrency_limit:
+                    # Expired leases (crashed request) are reclaimed lazily on admission.
+                    await conn.execute("DELETE FROM model_call_leases WHERE expires_at <= NOW()")
+                    # Locking read (not a snapshot COUNT): after waiting on sem:query we must see
+                    # leases committed by the previous holder under REPEATABLE READ.
+                    lease_rows = await conn.fetch("SELECT lease_id FROM model_call_leases FOR UPDATE")
+                    if len(lease_rows) >= concurrency_limit:
+                        raise QuotaExceededError(
+                            "model_concurrency", "当前并发查询已满，请稍后重试", 5)
                 if lim["updates_per_minute"] > 0:
                     await self._add_counter(conn, keys["rate"], 1)
                 await self._add_counter(conn, keys["day"], 1)
@@ -172,11 +193,20 @@ class QuotaService:
                 if reserve_cost:
                     await self._add_counter(conn, keys["cost"], reserve_cost)
                     await self._add_counter(conn, keys["global"], reserve_cost)
+                    await self._add_counter(conn, keys["global_day"], reserve_cost)
+                if concurrency_limit:
+                    ttl = max(60, int(getattr(s, "query_deadline_seconds", 0) or 0) + 60)
+                    await conn.execute(
+                        "INSERT INTO model_call_leases (lease_id, user_id, kind, acquired_at, expires_at) "
+                        "VALUES (%s,%s,'query',NOW(),DATE_ADD(NOW(), INTERVAL %s SECOND))",
+                        lease_id, user_id, ttl)
                 await conn.commit()
                 return QueryReservation(
                     reservation_id=uuid.uuid4().hex, user_id=user_id, request_id=request_id,
                     token_key=keys["tokens"], user_cost_key=keys["cost"], global_cost_key=keys["global"],
-                    reserved_tokens=reserve_tokens, reserved_cost=reserve_cost)
+                    reserved_tokens=reserve_tokens, reserved_cost=reserve_cost,
+                    global_day_cost_key=keys["global_day"],
+                    lease_id=lease_id if concurrency_limit else None)
             except Exception:
                 await conn.rollback()
                 raise
@@ -196,12 +226,19 @@ class QuotaService:
                     await self._add_counter(conn, reservation.token_key, total_tokens - reservation.reserved_tokens)
                     await self._add_counter(conn, reservation.user_cost_key, total_cost - reservation.reserved_cost)
                     await self._add_counter(conn, reservation.global_cost_key, total_cost - reservation.reserved_cost)
+                    if reservation.global_day_cost_key:
+                        await self._add_counter(conn, reservation.global_day_cost_key,
+                                                total_cost - reservation.reserved_cost)
                     for e in events:
                         await conn.execute(
                             "INSERT INTO usage_ledger (request_id, user_id, purpose, model, prompt_tokens, "
                             "completion_tokens, cost_micros, estimated) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                             reservation.request_id, reservation.user_id, e.purpose, e.model,
                             e.prompt_tokens, e.completion_tokens, e.cost_micros, 1 if e.estimated else 0)
+                if reservation.lease_id:
+                    # Release the model-concurrency slot on both success and failure paths.
+                    await conn.execute(
+                        "DELETE FROM model_call_leases WHERE lease_id=%s", reservation.lease_id)
                 await conn.commit()
             except Exception:
                 await conn.rollback()
@@ -212,6 +249,7 @@ class QuotaService:
     async def snapshot(self, user_id: str) -> dict:
         now = datetime.now(timezone.utc)
         month = now.strftime("%Y%m")
+        day = now.strftime("%Y%m%d")
         keys = {
             "monthly_tokens": f"mt:u:{user_id}:{month}",
             "monthly_cost_micros": f"mc:u:{user_id}:{month}",
@@ -225,6 +263,9 @@ class QuotaService:
         g = await self._m.fetchrow(
             "SELECT used_value FROM quota_counters WHERE counter_key=%s", f"mc:global:{month}")
         out["global_monthly_cost_micros"] = int((g or {}).get("used_value", 0))
+        gd = await self._m.fetchrow(
+            "SELECT used_value FROM quota_counters WHERE counter_key=%s", f"mc:global:day:{day}")
+        out["global_daily_cost_micros"] = int((gd or {}).get("used_value", 0))
         out["overrides"] = await self.get_overrides(user_id)
         return out
 
@@ -234,18 +275,23 @@ class QuotaService:
             return
         now = datetime.now(timezone.utc)
         month = now.strftime("%Y%m")
+        day = now.strftime("%Y%m%d")
         tokens = sum(e.prompt_tokens + e.completion_tokens for e in events)
         cost = sum(e.cost_micros for e in events)
-        keys = (f"mt:u:{user_id}:{month}", f"mc:u:{user_id}:{month}", f"mc:global:{month}")
+        # Lock order matches begin_query (global day → global month → user cost → user tokens).
+        keys = (f"mc:global:day:{day}", f"mc:global:{month}",
+                f"mc:u:{user_id}:{month}", f"mt:u:{user_id}:{month}")
         async with self._m.dedicated_conn() as conn:
             await conn.begin()
             try:
                 await self._lock_counter(conn, keys[0])
                 await self._lock_counter(conn, keys[1])
                 await self._lock_counter(conn, keys[2])
-                await self._add_counter(conn, keys[0], tokens)
-                await self._add_counter(conn, keys[1], cost)
+                await self._lock_counter(conn, keys[3])
+                await self._add_counter(conn, keys[3], tokens)
                 await self._add_counter(conn, keys[2], cost)
+                await self._add_counter(conn, keys[1], cost)
+                await self._add_counter(conn, keys[0], cost)
                 for e in events:
                     await conn.execute(
                         "INSERT INTO usage_ledger (request_id, user_id, purpose, model, prompt_tokens, "
@@ -256,3 +302,33 @@ class QuotaService:
             except Exception:
                 await conn.rollback()
                 raise
+
+    async def recent_usage(self, user_id: str | None = None, limit: int = 100) -> list[dict]:
+        """Most recent usage-ledger rows (optionally for one user) for admin inspection."""
+        lim = max(1, min(int(limit), 500))
+        cols = ("id, request_id, user_id, purpose, model, prompt_tokens, completion_tokens, "
+                "cost_micros, estimated, created_at")
+        if user_id:
+            rows = await self._m.fetch(
+                f"SELECT {cols} FROM usage_ledger WHERE user_id=%s ORDER BY id DESC LIMIT %s",
+                user_id, lim)
+        else:
+            rows = await self._m.fetch(
+                f"SELECT {cols} FROM usage_ledger ORDER BY id DESC LIMIT %s", lim)
+        out = []
+        for r in rows:
+            item = dict(r)
+            item["estimated"] = bool(item.get("estimated"))
+            item["created_at"] = str(item.get("created_at"))
+            out.append(item)
+        return out
+
+    async def reset_user_counters(self, user_id: str) -> int:
+        """Zero a user's quota counters by deleting their per-user counter rows.
+
+        Global counters and the usage ledger are untouched: resets grant fresh quota,
+        they do not rewrite cost history.
+        """
+        removed = await self._m.execute(
+            "DELETE FROM quota_counters WHERE counter_key LIKE %s", f"%:u:{user_id}:%")
+        return int(removed or 0)
