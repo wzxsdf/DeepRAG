@@ -206,6 +206,16 @@ LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真
 - 结论：本地开发路径（无生产模板/TLS/邀请码/预扣）仍可跑通；真实模型供应商的本地端到端仍因 `.env`
   密钥失效未验证——需要替换为有效密钥后重跑，真实公网/模型验收见 §3。
 
+### 2.9 备份失败路径实测与恢复场景 runbook（2026-12-25）
+
+- 用不存在的 compose 项目实跑 `scripts/ops/backup.sh`：`docker compose stop` 之后 `exec mysql` 报
+  `service "mysql" is not running`，脚本 **exit 1**；`$BACKUP_DIR/last_failure.json` 被写出
+  `{"failed_at":"2026-12-25T07:07:39Z","exit_code":1}`，没有生成 `last_success.json`；失败 trap 生效，
+  后续成功备份会清除该标记（脚本逻辑 + 单测覆盖）。
+- `docs/V1_1_OPERATIONS.md` §5.1 新增“误删文件 / 单库 / 整机”三类恢复场景的具体命令与前置条件：
+  整机恢复已在本机 staging 演练；单库 MySQL-only 与单对象/单向量恢复为使用步骤，明确标注未单独演练，
+  并强调三份数据不一致时应走整机恢复。
+
 ## 3. 尚未完成、不能声称已通过的发布门禁
 
 1. **真实公网部署**：真实域名/DNS/证书签发、外部客户端串通、端口扫描、代理真实 IP 对抗测试、Caddy+Compose 整栈启动。当前只做了配置静态校验，未在真实 Linux 服务器上起生产栈。

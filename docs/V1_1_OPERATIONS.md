@@ -164,6 +164,55 @@ curl -fsS https://rag.example.com/health/ready
 迁移只前滚不自动回滚；如新版本失败，先保留日志/数据，优先回滚镜像后前滚修复 schema，必要时
 用备份恢复整库（会丢失备份时间点后的数据）。升级窗口与回滚决定由运维负责人记录。
 
+### 5.1 误删文件 / 单库 / 整机三类恢复场景
+
+归档解包后含 `mysql.sql`、`qdrant.snapshot`、`objects.tar.gz`、`SHA256SUMS`。先解包并校验：
+
+```bash
+mkdir -p /tmp/deeprag-restore && tar -C /tmp/deeprag-restore -xzf /var/backups/deeprag/<ts>.tar.gz
+cd /tmp/deeprag-restore/<ts> && sha256sum -c SHA256SUMS
+```
+
+**A. 整机恢复（已验证）**：换新主机或三份数据都不可信时用整机脚本。新主机先准备同样的
+`.env.production`、镜像与 Compose 项目名（Caddy 证书由 ACME 重签），只启动数据服务，然后执行恢复：
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d mysql redis qdrant
+RESTORE_CONFIRM=YES bash scripts/ops/restore.sh /var/backups/deeprag/<ts>.tar.gz
+```
+
+脚本会停写、恢复三份数据、清 Redis、启动全部服务并等 `/health/ready`；随后按“登录 → KB 列表 →
+预览/原文 → 查询引用 → worker 继续入库”验收。本机 staging 已完成 `restore.sh` 整机演练（§2.1）。
+
+**B. 单库恢复（仅 MySQL 元数据损坏，且可确认 Qdrant/对象卷未变化）**：若备份时间点之后有新上传，
+三份数据已不一致，应改用整机恢复。仅恢复 MySQL 时：
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml stop caddy api worker
+docker compose --env-file .env.production -f docker-compose.prod.yml exec -T mysql \
+  sh -lc 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"' < /tmp/deeprag-restore/<ts>/mysql.sql
+docker compose --env-file .env.production -f docker-compose.prod.yml exec -T redis \
+  sh -lc 'redis-cli --no-auth-warning -a "$REDIS_PASSWORD" FLUSHALL'
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d api worker web caddy
+```
+
+等 ready 后抽查文档/引用；`mysql.sql` 含 `DROP/CREATE TABLE`，会丢失备份点后的 MySQL 变更，不能
+与更新的 Qdrant/对象混用。此场景**未单独演练**。
+
+**C. 误删单个对象/向量文件（MySQL 仍完好）**：
+
+- 先用 `/api/v1/documents/{id}` 确认状态，检查对象卷 `/data/objects` 对应 key、Qdrant 对应 version
+  的 points 是否存在。
+- 单文档坏：让 owner 在 API 删除该文档后重新上传（软删会清理 points/objects/chunks，worker 重建）。
+  若元数据坏到无法删除，退回整机恢复。
+- 仅对象卷个别 key 缺失：停 `api`/`worker`，从解包目录只解出缺失文件到 `/data/objects`；注意
+  `tar -C /data -xzf objects.tar.gz` 会把整个对象卷恢复到备份时间点，备份点后新增的对象需由用户
+  重传。清 Redis、启服务、抽查预览/引用。
+- 仅 Qdrant 损坏或集合被误删：停 `api`/`worker`，在 API 容器内执行
+  `python -m src.ops.qdrant_backup restore < /tmp/deeprag-restore/<ts>/qdrant.snapshot`，清 Redis、
+  启服务；备份点之后的文档需要重新入库。
+- 任一部分恢复无法确认三份数据一致时，使用 A 的整机恢复。场景 C 与 B 为操作步骤，未单独演练。
+
 ## 6. 监控与告警
 
 管理员可读 `GET /api/v1/admin/observability`（需管理员 JWT），返回队列状态、最老任务年龄、
