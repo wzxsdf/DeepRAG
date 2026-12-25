@@ -69,7 +69,13 @@ curl -s -X POST https://rag.example.com/api/v1/admin/invites \
 `REGISTRATION_MODE=invite`；`closed` 可停止新注册。管理员接口还支持：
 
 - `GET/PATCH /admin/users/{id}`：列出/启禁用/改角色；不能停用或降级最后一个活跃管理员。
+  停用会立即取消该用户名下（owner 或 uploader）PENDING/RUNNING 入库任务、撤销 JWT/MCP，
+  worker 也会在预检与发布事务中拒绝已停用的账号；重新启用不会自动恢复被取消的任务。
 - `POST /admin/users/{id}/reset-password`：撤销旧 JWT/MCP 令牌；不带新密码时返回一次性临时密码。
+- `DELETE /admin/users/{id}`：注销用户及其数据。删除其私有 KB/文档/向量/对象、上传到公共 KB
+  的文档（公共 KB 保留）、上传票据、会话/消息、配额覆盖、用户级计数器、记忆写队列与可选长期
+  记忆向量，最后删除用户行；`audit_logs` 与 `usage_ledger`（成本/审计证据）保留。不能删除
+  自己或最后一个活跃管理员。账号先停用，中途失败后重试安全。
 - `GET/PUT /admin/users/{id}/quota`：查看用量/覆盖 `updates_per_minute,daily_queries,monthly_queries,monthly_tokens,monthly_cost_micros,max_storage_bytes,max_documents,max_kbs,max_pending_jobs`；PUT 中省略保留，`null` 恢复默认，`0` 表示停用该上限。
 - `DELETE /admin/invites/{id}`、`GET /admin/audit`、`GET /admin/observability`。
 
@@ -172,6 +178,7 @@ docker compose --env-file .env.production -f docker-compose.prod.yml \
 | 全局费用到 80% | 看账本与供应商用量 | 调低用户额度或暂停非必要用户；不删除用量证据；费用硬顶会阻止新查询 |
 | 存储水位告警 | 释放旧上传/备份，确认 no orphan | 90% 后新上传被拒；已入库仍可读；不要把阈值设为 0 |
 | 用户疑似滥用 | 管理员停用该账号（立即撤销 JWT/MCP） | 保留审计日志；必要时取消/清理其待处理任务；按事件流程通报 |
+| 用户要求注销/需彻底删除数据 | 先备份，再由另一名管理员 `DELETE /admin/users/{id}` | 任务随停用取消；私有 KB/上传文档/向量/对象/会话/配额覆盖/记忆被删除；审计与用量账本保留；不能删自己或最后活跃管理员 |
 | 备份失败/过期 | 看 backup 输出与 `last_success.json` | 修复后立即补备份；RPO 已不满足；不要在没有备份时升级 |
 
 ## 8. 当前边界

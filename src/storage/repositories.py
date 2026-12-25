@@ -405,7 +405,8 @@ class IndexingJobRepository:
         r = await self._m.fetchrow("SELECT * FROM indexing_jobs WHERE id=%s", job_id)
         return dict(r) if r else None
 
-    async def try_mark_cancelled(self, job_id: str, worker_id: str) -> bool:
+    async def try_mark_cancelled(self, job_id: str, worker_id: str,
+                                 reason: str = "文档已删除, 任务取消") -> bool:
         """FIX-03: 原子取得取消所有权 — 仅当任务仍归属该worker且RUNNING(租约未过期)时置CANCELLED.
         返回True=本worker真正改了状态, 调用方才可清理Qdrant/chunks; False=已终态(SUCCESS等)/被接管/
         租约过期, 绝不得删数据(旧实现无条件删除曾把SUCCESS版本的chunks删光)."""
@@ -421,7 +422,7 @@ class IndexingJobRepository:
                 await conn.execute(
                     "UPDATE indexing_jobs SET status='CANCELLED', stage='CANCELLED', error_msg=%s, "
                     "worker_id=NULL, lease_expires_at=NULL, next_run_at=NULL WHERE id=%s",
-                    "文档已删除, 任务取消", job_id)
+                    reason[:2000], job_id)
                 await conn.commit()
                 return True
             except Exception:

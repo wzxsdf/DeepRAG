@@ -68,7 +68,12 @@ class IngestionWorker:
         mysql = await self._db()
         r = await mysql.fetchrow(
             "SELECT v.oss_key, v.file_size, v.sha256, v.document_id, d.kb_id, d.deleted_at, "
-            "k.tenant_id, k.owner_id "
+            "k.tenant_id, k.owner_id, "
+            # 账号停用/注销后，即使任务已认领也不得继续发布：
+            # 私有库看 owner，公共库（owner_id=NULL）看该版本的上传入（upload_tickets）。
+            "(SELECT u.is_active FROM users u WHERE u.id=k.owner_id) AS owner_active, "
+            "(SELECT u.is_active FROM upload_tickets t JOIN users u ON u.id=t.user_id "
+            " WHERE t.version_id=v.id LIMIT 1) AS uploader_active "
             "FROM document_versions v "
             "JOIN documents d ON d.id=v.document_id "
             "LEFT JOIN knowledge_bases k ON k.id=d.kb_id "
@@ -81,7 +86,7 @@ class IngestionWorker:
         (旧实现mark_failed可能0行仍无条件删Qdrant/chunks, 曾删光SUCCESS版本数据)."""
         from src.storage.repositories import ChunkRepository, IndexingJobRepository
         mysql = await self._db()
-        if not await IndexingJobRepository(mysql).try_mark_cancelled(job_id, self.worker_id):
+        if not await IndexingJobRepository(mysql).try_mark_cancelled(job_id, self.worker_id, reason):
             return "LEASE_LOST"  # 状态已终态或被别人接管: 不写入不复活不清理
         qdrant = await self._qdrant_client()
         await qdrant.delete_by_version(version_id)
@@ -156,6 +161,8 @@ class IngestionWorker:
             return "FAILED" if marked else "LEASE_LOST"
         if ctx.get("deleted_at"):
             return await self._cancel_job(job_id, version_id, "文档已删除, 任务取消")
+        if ctx.get("owner_active") in (0, False) or ctx.get("uploader_active") in (0, False):
+            return await self._cancel_job(job_id, version_id, "账号已停用, 任务取消")
 
         stop = asyncio.Event()
         lease_lost = asyncio.Event()
@@ -200,6 +207,9 @@ class IngestionWorker:
             if outcome == "DOC_DELETED":
                 # 发布竞态窗口内文档被删且仍持有效租约 → 走所有权保护的取消+清点
                 return await self._cancel_job(job_id, version_id, "发布冲突(文档已删除), 任务取消")
+            if outcome == "OWNER_DISABLED":
+                # 处理期间账号被管理员停用/注销 → 回滚发布并清理本次写入
+                return await self._cancel_job(job_id, version_id, "账号已停用, 任务取消")
             if outcome == "SUCCESS":
                 from src.cache import get_hybrid_cache
                 await get_hybrid_cache(mysql=mysql).invalidate_scope(
@@ -255,10 +265,18 @@ class IngestionWorker:
                     await conn.rollback()
                     return "LEASE_LOST"
                 doc = await conn.fetchrow(
-                    "SELECT deleted_at FROM documents WHERE id=%s FOR UPDATE", document_id)
+                    "SELECT deleted_at, "
+                    "(SELECT u.is_active FROM knowledge_bases k JOIN users u ON u.id=k.owner_id "
+                    " WHERE k.id=documents.kb_id) AS owner_active, "
+                    "(SELECT u.is_active FROM upload_tickets t JOIN users u ON u.id=t.user_id "
+                    " WHERE t.version_id=%s LIMIT 1) AS uploader_active "
+                    "FROM documents WHERE id=%s FOR UPDATE", version_id, document_id)
                 if not doc or doc["deleted_at"] is not None:
                     await conn.rollback()
                     return "DOC_DELETED"
+                if doc.get("owner_active") in (0, False) or doc.get("uploader_active") in (0, False):
+                    await conn.rollback()
+                    return "OWNER_DISABLED"
                 await conn.execute("UPDATE document_versions SET status='INDEXED' WHERE id=%s", version_id)
                 await conn.execute("UPDATE documents SET active_version_id=%s WHERE id=%s",
                                    version_id, document_id)

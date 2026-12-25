@@ -10,8 +10,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from src.core.config import get_settings
-from src.core.lifespan import get_mysql
+from src.core.lifespan import get_mysql, get_oss, get_qdrant
 from src.core.logging import request_id_var
+from src.security.account_offboarding import cancel_user_jobs, delete_user_account
 from src.security.accounts import (
     hash_invite_code,
     new_invite_code,
@@ -127,18 +128,29 @@ async def update_user(user_id: str, req: UserUpdate, admin=Depends(require_admin
             and await repo.count_active_admins() <= 1):
         raise HTTPException(409, "不能停用或降级最后一个活跃管理员")
     changed = []
+    cancelled = None
     if req.is_active is not None and bool(req.is_active) != bool(target.get("is_active")):
         if not await repo.set_active(user_id, bool(req.is_active)):
             raise HTTPException(404, "用户不存在")
         changed.append("is_active")
+        if not new_active:
+            # 停用立即取消该用户待处理/运行中的入库任务并让 worker 心跳失效，
+            # 阻止其任务继续发布；重新启用不会自动恢复被取消的任务。
+            cancelled = await cancel_user_jobs(mysql, user_id)
     if req.role is not None and req.role != target.get("role"):
         if not await repo.set_role(user_id, req.role):
             raise HTTPException(404, "用户不存在")
         changed.append("role")
     if changed:
+        details = {"changed": changed, "is_active": new_active, "role": new_role}
+        if cancelled:
+            details.update(cancelled)
         await _audit(mysql, admin["user_id"], "user.update", target_type="user", target_id=user_id,
-                     details={"changed": changed, "is_active": new_active, "role": new_role})
-    return {"user_id": user_id, "is_active": new_active, "role": new_role, "changed": changed}
+                     details=details)
+    out = {"user_id": user_id, "is_active": new_active, "role": new_role, "changed": changed}
+    if cancelled is not None:
+        out.update(cancelled)
+    return out
 
 
 @router.post("/users/{user_id}/reset-password")
@@ -159,6 +171,37 @@ async def reset_password(user_id: str, req: PasswordReset, admin=Depends(require
     if req.new_password is None:
         result["temporary_password"] = password
     return result
+
+
+@router.delete("/users/{user_id}")
+async def delete_user(user_id: str, admin=Depends(require_admin),
+                      mysql: MySQLStore = Depends(get_mysql),
+                      oss=Depends(get_oss), qdrant=Depends(get_qdrant)):
+    """注销用户及其数据（私有 KB/文档/向量/对象、会话、上传票据、配额覆盖）。
+
+    先撤销会话并把账号置为停用，再逐文档清理 Qdrant/对象存储与 MySQL 子表，最后单事务
+    删除业务行与 users 行。审计日志与 usage_ledger 记账行按合规/成本目的保留（不含正文或
+    密码）。不能删除自己，也不能删除最后一个活跃管理员。
+    """
+    repo = AccountAdminRepository(mysql)
+    target = await repo.get(user_id)
+    if not target:
+        raise HTTPException(404, "用户不存在")
+    if user_id == admin["user_id"]:
+        raise HTTPException(409, "不能删除当前登录的管理员自己，请由另一名管理员操作")
+    if (target.get("role") == "admin" and bool(target.get("is_active"))
+            and await repo.count_active_admins() <= 1):
+        raise HTTPException(409, "不能删除最后一个活跃管理员")
+    result = await delete_user_account(
+        mysql, oss, qdrant, user_id=user_id, tenant_id=target.get("tenant_id") or "default")
+    if not result.get("deleted"):
+        raise HTTPException(404, "用户不存在")
+    await _audit(mysql, admin["user_id"], "user.delete", target_type="user", target_id=user_id,
+                 details={"email": target.get("email"), "counts": result.get("counts"),
+                          "documents_purged": result.get("documents_purged")})
+    return {"user_id": user_id, "status": "DELETED", "deleted": True,
+            "documents_purged": result.get("documents_purged"),
+            "counts": result.get("counts")}
 
 
 @router.get("/users/{user_id}/quota")
