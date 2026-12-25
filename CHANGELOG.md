@@ -4,6 +4,65 @@
 
 ## [Unreleased]
 
+### v1.1 邀请制公网 Beta 准备（代码已落地，**未发布 tag**）
+
+本段汇总 v1.0.1 之后 `main` 上的 v1.1 P0 改动；详细实现/实测/缺口见
+[v1.1 实施验收记录](docs/V1_1_ACCEPTANCE.md) 与 [v1.1 部署运维手册](docs/V1_1_OPERATIONS.md)。
+**M1 真实公网验收尚未通过（缺真实域名/DNS/TLS 与有效模型凭据），不代表已发布版本。**
+
+#### Added
+
+- **生产部署**：独立 `docker-compose.prod.yml`（仅 Caddy 暴露 80/443，TLS/安全头、内部网络、
+  日志轮转、`mem_limit`/`cpus`/`pids_limit`）、`.env.production.example`、`deploy/Caddyfile`、
+  版本 tag 触发的 GHCR 镜像工作流与 CI 生产 compose 校验；`APP_ENV=production` 启动校验拒绝
+  占位/弱密钥、示例口令、localhost URL、开放注册、演示数据及缺预算/价格表。
+- **账号/管理员/审计**：迁移 `005`（`users.role/is_active/token_version`、邀请码、审计、配额覆盖、
+  用量账本、配额计数）；邀请码哈希/邮件绑定/过期/次数/撤销/并发单赢家；管理员 API 用户启禁用、
+  改角色、重置密码、邀请、审计、配额、最近用量与重置计数、注销用户及数据（自有 KB/文档/向量/对象、
+  会话、票据、配额覆盖、记忆；保留审计与用量账本）；`deeprag admin bootstrap`；禁用/重置/改密
+  立即撤销旧 JWT/MCP；停用账号会取消其入库任务，worker 预检与发布事务拒绝已停用的 owner/uploader。
+- **配额与成本**：生产查询用 MySQL 持久计数预扣/结算月请求、token、费用和全局月/日费用；
+  `usage_ledger` 记录每次模型调用的 usage/估算费用；管理员可覆盖额度并重置用户计数；全站
+  月/日费用 80% 告警；迁移 `006` 增加 `ops_switches`（管理员即时紧急停用 `model_calls`）与
+  `model_call_leases`（查询级并发上限、到期回收）。
+- **上传/解析边界**：每用户存储/文档/待处理任务/KB 配额与磁盘水位；presign/confirm 配额检查与
+  每用户 MySQL 命名锁；本地预览改 `FileResponse` 流式/Range；PDF 解析进可杀子进程（墙钟、
+  页数/字符上限、CPU/内存 rlimit）；worker 可配并发与每用户活跃任务上限；过期上传票据/孤儿对象
+  周期清理。
+- **可观测/运维**：`python -m src.ops.alert_check`（0/1/2 退出码 + 通用 webhook）、管理员
+  `observability`（队列/失败/过期租约/月日费用/磁盘/备份失败标记/worker 心跳/进程内 HTTP 与模型延迟、
+  SSE 完成与中断计数）；worker 心跳；备份成功/失败标记；升级/回退、备份恢复与三类恢复场景 runbook。
+
+#### Fixed
+
+- 新装无 Qdrant 集合时检索/删除 points/建快照 404 或 500：无集合按空结果/幂等 no-op，空集合快照用
+  `DEEPRAG_QDRANT_EMPTY_COLLECTION_V1` 标记，恢复时清理备份之后的新集合。
+- Qdrant 快照恢复上传误用 PUT（实为 POST `.../snapshots/upload`）；`restore.sh` ready 探针改容器内
+  回环、失败会明确提示并保持停止；Git-Bash/MSYS 路径处理修复。
+
+#### Security
+
+- 前端依赖 `npm audit` 清零：更新 lock 到已修复版本，用 `overrides` 把
+  `@tailwindcss/typography` 内嵌的 `postcss-selector-parser` 固定到 6.1.6。
+- 生产 compose 每个服务设置资源上限；容器仍以 root 运行（未做非 root 切换）。
+
+#### Verification
+
+- 自动化：全量单测 389 passed / 51 skipped；真实 MySQL 8.0.46/Qdrant 1.15.5/Redis 7 集成 51 passed；
+  前端 lint/test/build 通过；CI 含 Linux/Windows 单测、集成、前端与镜像构建。
+- 本机 staging：生产 compose + Caddy 本地 TLS；三轮真实 `backup.sh`→改数据→`restore.sh`（含真实
+  Qdrant 快照与对象卷）；相邻版本镜像升级/回退、offsite hook、容器资源上限实测；本地
+  `docker-compose.full.yml` 路径回归（真实模型凭据 401，用假 provider 验证链路）。
+- **未完成/未验证**：真实公网域名/DNS/TLS 外部验收、真实模型端到端与费用对账（本机 `.env` 密钥 401）、
+  GPG 加密、真实 Linux/生产数据量恢复、容量压测、非 root 容器、管理员 Web UI、v1.1 镜像 tag/Release。
+
+#### 升级说明
+
+- 迁移 `006` 为新增表（`ops_switches`、`model_call_leases`），旧镜像可忽略并回退；本次在本机 staging
+  验证了相邻版本镜像升级/回退，schema 只前滚。
+- 新增可选配置：`GLOBAL_DAILY_COST_BUDGET_MICROS`、`MODEL_MAX_CONCURRENT_QUERIES`、
+  `OPS_ALERT_WORKER_MAX_AGE_SECONDS` 及 `*_MEMORY_LIMIT`/`*_CPUS` 资源覆盖；默认值保持本地开发行为。
+
 ## [1.0.1] - 2026-12-24
 
 补丁版：修复“重新生成得到完全相同回答”时重复出现 assistant 消息的问题，并纳入 v1.0.0
