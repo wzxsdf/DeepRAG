@@ -177,6 +177,17 @@ LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真
 - 边界：实际通知服务（企业微信/钉钉/邮件网关）与 webhook 重试/静默规则未实测；当前告警检查是
   周期退出码模型（0 正常 / 1 告警 / 2 webhook 失败），需要外部 cron/调度器触发。
 
+### 2.7 前端依赖安全升级（2026-12-25）
+
+- 变更前 `npm audit`（官方 registry）报告 **12** 个漏洞：3 moderate / 8 high / 1 critical
+  （axios、vite、react-router、follow-redirects、es-toolkit、nanoid、parse5、hast-util-raw、
+  source-map-js、@tailwindcss/typography/postcss-selector-parser 等）。
+- 执行 `npm audit fix` 更新 `web/package-lock.json` 到各依赖的已修复版本；对
+  `@tailwindcss/typography@0.5.20` 内嵌的 `postcss-selector-parser@6.0.10` 通过 `overrides`
+  固定到已修复的 `6.1.6`（与 tailwindcss 已用版本一致）。重新 `npm audit`：**0 vulnerabilities**。
+- 回归：`npm run lint` 0 errors（1 既有 warning）、`npm test` **10 passed**、`npm run build` 通过。
+- 说明：升级只更新锁文件与 override，未改应用源码；镜像/CI 的 `npm ci` 使用新锁文件。
+
 ## 3. 尚未完成、不能声称已通过的发布门禁
 
 1. **真实公网部署**：真实域名/DNS/证书签发、外部客户端串通、端口扫描、代理真实 IP 对抗测试、Caddy+Compose 整栈启动。当前只做了配置静态校验，未在真实 Linux 服务器上起生产栈。
@@ -190,8 +201,6 @@ LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真
 5. **仍缺的功能**：管理员 Web UI（当前仅 API/CLI）、用户自助公开注册/邮箱验证/找回密码、内容审核；这些不冒充 v1.1 已完成。
 6. **生产运行加固待实测**：compose 已设 `mem_limit`/`cpus`/`pids_limit` 且 `docker inspect` 证实生效（§2.5），
    但未做容量压测（50 账号/5 并发/20GB）；容器仍以 root 运行，未做非 root/只读根文件系统切换。
-   前端依赖审计仍报告 npm 漏洞（staging 构建时 `npm ci` 输出 12 个：3 moderate、8 high、1 critical），
-   未在本版升级处理。
 7. **WP-02 仍需如实说明的边界**：并发闸门是查询级（一次查询内的 LLM/Embedding/Rerank 都受该
    查询租约占位约束），worker 入库的 Embedding 调用不受此闸门限制（费用照常入账）；紧急停用只拦截
    新查询与新 worker 认领，已开始的查询/任务不会强制中断；并发租约按租期（默认
