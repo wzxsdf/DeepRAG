@@ -20,8 +20,8 @@
 | 检查 | 结果 |
 |---|---|
 | `ruff check src apps tests` | 通过 |
-| `python -m pytest tests -q` | **389 passed, 51 skipped**（集成按 `DEEPRAG_IT` 门控） |
-| `DEEPRAG_IT=1 pytest tests/integration -q` | **51 passed**（164.3s）；真实 MySQL 8.0.46、Qdrant 1.15.5、Redis 7。包含迁移 005/006 升级/并发、邀请码并发兑换、JWT 撤销、配额并发预扣/重启持久、存储配额释放、每用户 worker 认领上限、账号注销与停用任务回收、全局日预算、模型并发租约、紧急停用开关、管理员用量/重置、完整上传入库 smoke（走真实 PDF 隔离子进程） |
+| `python -m pytest tests -q` | **389 passed, 52 skipped**（集成按 `DEEPRAG_IT` 门控） |
+| `DEEPRAG_IT=1 pytest tests/integration -q` | **52 passed**（198.9s）；真实 MySQL 8.0.46、Qdrant 1.15.5、Redis 7。包含迁移 005/006 升级/并发、邀请码并发兑换、JWT 撤销、配额并发预扣/重启持久、存储配额释放、每用户 worker 认领上限、账号注销与停用任务回收、全局日预算、模型并发租约、紧急停用开关、管理员用量/重置、并发准入/结算死锁回归、完整上传入库 smoke（走真实 PDF 隔离子进程） |
 | 前端 `npm run lint / test / build` | 0 errors（1 既有 warning）、12 passed、构建通过 |
 | `docker compose ... config --quiet` | 本地全栈与生产模板均通过（生产模板用 `.env.production.example` 做静态解析） |
 | `bash -n scripts/ops/{backup,restore}.sh` | 通过；另见 §2.1 的真实脚本演练 |
@@ -226,7 +226,7 @@ LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真
   的 start / end / error 记录模型调用（即使没有配额 collector 也会记）；流式 `event_gen` 的 `finally`
   按是否产出 `done` 记录 SSE 完成/中断。
 - 单测 `tests/unit/test_v11_telemetry.py`：状态分桶、p50/p95/max、模型成功/失败与 purpose 统计、SSE
-  完成/中断、无 collector 时回调仍记录、reset；全量单测与真实服务集成回归通过（51 passed）。
+  完成/中断、无 collector 时回调仍记录、reset；全量单测与真实服务集成回归通过（52 passed）。
 - 边界：**进程内**计数，单 API 进程有效，重启清零；worker 与 `alert_check` 外部进程看不到 API 内存计数；
   没有接 Prometheus 直方图或持久化时序库，告警逻辑当前不直接消费这些 `runtime` 计数（仍用数据库/文件
   指标）。这是最小可观测性补充，不替代实际监控系统。
@@ -299,6 +299,32 @@ JWT 密钥，模型配置取自更新后的 `.env`；镜像为本机由当前源
 - 边界：页面文案硬编码中文（仅导航 `nav.admin` 有中英词条）；未做可视化配额编辑、用量明细图表、
   注销确认弹窗（仍走 API/CLI）；没有做无头浏览器的点击烟测。
 
+### 2.15 容量烟测（50 账号 + 6 并发查询，真实模型）与死锁修复（2026-12-27）
+
+- production compose staging（真实 MySQL/Qdrant/Redis、真实模型凭据、Caddy 本地 TLS；
+  `MODEL_MAX_CONCURRENT_QUERIES=5`，仅本 staging 把 `AUTH_REGISTER_MAX_PER_HOUR` 调到 500）：
+  - 管理员创建 50 个一次性邀请码 → 50 个邮箱逐一注册成功（约 27 秒）；脚本运行轮次之间累计可见
+    admin 用户列表 151 条（1 管理员 + 150 个容量账号）。
+  - 容量用户建 KB、上传真实 PDF → worker 真实 Embedding 入库 **6.2 秒 INDEXED**。
+  - 同时发 6 个不同问题的真实模型查询：**5 个 200**（回答含 `IVORY-4419`、citations=1，约 5.8–7.6 秒），
+    第 6 个 **0.4 秒即返回 429**（detail“当前并发查询已满，请稍后重试”）。随后串行再发 1 个 → **200**
+    （4.6 秒），证明租约释放后可继续查询。
+  - 账本总计 88 行、cost_micros 合计 36,058（¥0.036058）、estimated 54 行；
+    observability `global_daily/monthly_cost_micros=36058`，`runtime.http.requests_total=130`、
+    `runtime.model.calls_total=21`。
+- **烟测抓到的真实并发缺陷（已修复）**：修复前 6 并发中的第 6 个返回 **500**（不是 429），API 日志是
+  MySQL `1213 Deadlock`：
+  - `settle_query` 的计数更新顺序（tokens→cost→global→global_day）与 `begin_query`
+    （global_day→global→cost→tokens）相反，且未取 `sem:query`；
+  - `_lock_counter` 的 `INSERT IGNORE + SELECT ... FOR UPDATE` 在 6 路并发首次准入时多个事务对同一
+    已有行先拿共享锁再升级 X 锁，同样会死锁；此前 2 并发的集成测试没有覆盖到。
+  - 修复：`settle_query` 先取 `sem:query` 并按 global_day→global→user cost→user tokens 顺序更新；
+    `_lock_counter` 改为 `INSERT ... ON DUPLICATE KEY UPDATE` 直接取得 X 锁。新增真实 MySQL 回归
+    `test_concurrent_admission_and_settlement_do_not_deadlock`（8 轮：5 个持有租约 + 并发 begin/settle，
+    无异常且租约清零）；修复后 capacity 烟测得到上述 5×200 + 1×429。
+- 边界：这是 50 注册账号 + 6 并发查询的烟测，**不是**完整 50 账号/5 并发/20GB 容量基准；未测大文件
+  并发、长时稳定性、20GB 存储与延迟 SLO。
+
 ## 3. 尚未完成、不能声称已通过的发布门禁
 
 1. **真实公网部署**：真实域名/DNS/证书签发、外部客户端串通、端口扫描、代理真实 IP 对抗测试、Caddy+Compose 整栈启动。当前只做了配置静态校验，未在真实 Linux 服务器上起生产栈。
@@ -315,8 +341,9 @@ JWT 密钥，模型配置取自更新后的 `.env`；镜像为本机由当前源
 5. **仍缺的功能**：用户自助公开注册/邮箱验证/找回密码、内容审核等 M2 能力。最小管理员 Web 页已提供
    用户/邀请/运行状态/紧急开关/审计，配额编辑与完整管理操作仍走 API/CLI。
 6. **生产运行加固待实测**：compose 已设 `mem_limit`/`cpus`/`pids_limit` 且 `docker inspect` 证实生效（§2.5），
-   API/worker 已切到非 root uid 10001 并在 staging 验证上传/入库/备份/恢复（§2.13）；但未做容量压测
-   （50 账号/5 并发/20GB）；MySQL/Redis/Qdrant/Web/Caddy 仍为镜像默认用户，未做只读根文件系统。
+   API/worker 已切到非 root uid 10001 并在 staging 验证上传/入库/备份/恢复（§2.13）；已完成 50 注册账号 +
+   6 并发查询的轻量烟测（§2.15），但未做完整 50 账号/5 并发/20GB 容量基准与长时稳定性；
+   MySQL/Redis/Qdrant/Web/Caddy 仍为镜像默认用户，未做只读根文件系统。
 7. **WP-02 仍需如实说明的边界**：并发闸门是查询级（一次查询内的 LLM/Embedding/Rerank 都受该
    查询租约占位约束），worker 入库的 Embedding 调用不受此闸门限制（费用照常入账）；紧急停用只拦截
    新查询与新 worker 认领，已开始的查询/任务不会强制中断；并发租约按租期（默认

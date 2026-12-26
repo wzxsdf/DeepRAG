@@ -96,8 +96,12 @@ class QuotaService:
 
     @staticmethod
     async def _lock_counter(conn: Any, key: str) -> int:
+        # UPSERT takes an exclusive row lock directly. The earlier INSERT IGNORE + SELECT FOR
+        # UPDATE pattern could deadlock under 6-way first admission: every duplicate insert
+        # took a shared lock on the same existing row and then all tried to upgrade to X.
         await conn.execute(
-            "INSERT IGNORE INTO quota_counters (counter_key, used_value) VALUES (%s, 0)", key)
+            "INSERT INTO quota_counters (counter_key, used_value) VALUES (%s, 0) "
+            "ON DUPLICATE KEY UPDATE used_value=used_value", key)
         row = await conn.fetchrow(
             "SELECT used_value FROM quota_counters WHERE counter_key=%s FOR UPDATE", key)
         return int((row or {}).get("used_value", 0))
@@ -222,13 +226,19 @@ class QuotaService:
         async with self._m.dedicated_conn() as conn:
             await conn.begin()
             try:
+                if reservation.lease_id:
+                    # Use the same lock order as begin_query (sem → global_day → global → user cost
+                    # → user tokens). Settling without the semaphore used to deadlock with a waiting
+                    # admission when counter updates touched the rows in the opposite order.
+                    await self._lock_counter(conn, "sem:query")
                 if not failed:
-                    await self._add_counter(conn, reservation.token_key, total_tokens - reservation.reserved_tokens)
-                    await self._add_counter(conn, reservation.user_cost_key, total_cost - reservation.reserved_cost)
-                    await self._add_counter(conn, reservation.global_cost_key, total_cost - reservation.reserved_cost)
+                    delta_tokens = total_tokens - reservation.reserved_tokens
+                    delta_cost = total_cost - reservation.reserved_cost
                     if reservation.global_day_cost_key:
-                        await self._add_counter(conn, reservation.global_day_cost_key,
-                                                total_cost - reservation.reserved_cost)
+                        await self._add_counter(conn, reservation.global_day_cost_key, delta_cost)
+                    await self._add_counter(conn, reservation.global_cost_key, delta_cost)
+                    await self._add_counter(conn, reservation.user_cost_key, delta_cost)
+                    await self._add_counter(conn, reservation.token_key, delta_tokens)
                     for e in events:
                         await conn.execute(
                             "INSERT INTO usage_ledger (request_id, user_id, purpose, model, prompt_tokens, "

@@ -51,14 +51,15 @@
 
 #### Verification
 
-- 自动化：全量单测 389 passed / 51 skipped；真实 MySQL 8.0.46/Qdrant 1.15.5/Redis 7 集成 51 passed；
-  前端 lint/test/build 通过；CI 含 Linux/Windows 单测、集成、前端与镜像构建。
+- 自动化：全量单测 389 passed / 52 skipped；真实 MySQL 8.0.46/Qdrant 1.15.5/Redis 7 集成 52 passed；
+  前端 lint/test/build 通过（12 tests）；CI 含 Linux/Windows 单测、集成、前端与镜像构建。
 - 本机 staging：生产 compose + Caddy 本地 TLS；三轮真实 `backup.sh`→改数据→`restore.sh`（含真实
   Qdrant 快照与对象卷）；相邻版本镜像升级/回退、offsite hook、容器资源上限实测；API/worker 非 root
   上传/入库/备份/恢复；2026-12-27 更新凭据后，本地 `docker-compose.full.yml` 与生产 profile staging
   均用真实 LLM/Embedding 跑通入库→问答引用→用量账本（6 行、2328 微元）。
+- 容量烟测：50 注册账号 + 6 并发真实模型查询，5×200 + 1×429（修复了并发准入/结算的 MySQL 死锁）。
 - **未完成/未验证**：真实公网域名/DNS/TLS 外部验收、供应商账单逐调用对账、GPG 加密、
-  真实 Linux/生产数据量恢复、容量压测（50 账号/5 并发/20GB）、v1.1 镜像 tag/Release。
+  真实 Linux/生产数据量恢复、完整容量基准（50 账号/5 并发/20GB）、v1.1 镜像 tag/Release。
 
 #### 升级说明
 

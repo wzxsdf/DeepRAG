@@ -208,3 +208,36 @@ def test_admin_reset_counters_and_recent_usage(it_loop_run, fenced_store, monkey
     audit = run(list_audit(limit=10, admin=admin, mysql=store))
     reset_entry = next(a for a in audit if a["action"] == "quota.reset_counters")
     assert reset_entry["target_id"] == user_id and reset_entry["details"]["counters_removed"] >= 1
+
+
+def test_concurrent_admission_and_settlement_do_not_deadlock(it_loop_run, fenced_store, monkeypatch):
+    """Capacity-smoke regression: a 6th admission racing the settle of 5 held slots must never
+    surface a MySQL deadlock (1213) as HTTP 500. settle_query now takes sem:query first and
+    updates counters in the same order as begin_query."""
+    from src.security.quotas import QuotaExceededError, QuotaService
+
+    _configure(monkeypatch, model_max_concurrent_queries=5)
+    run = it_loop_run
+    svc = QuotaService(fenced_store)
+    uid = f"race5-{uuid.uuid4().hex}"
+    for rnd in range(8):
+        held = [run(svc.begin_query(uid, f"{rnd}-{i}")) for i in range(5)]
+
+        async def race():
+            return await asyncio.gather(
+                svc.begin_query(uid, f"{rnd}-extra"),
+                *[svc.settle_query(res, []) for res in held],
+                return_exceptions=True,
+            )
+
+        results = run(race())
+        extra = results[0]
+        for item in results[1:]:
+            assert isinstance(item, dict) and item.get("settled") is True, item
+        if isinstance(extra, QuotaExceededError):
+            assert extra.code == "model_concurrency"
+        else:
+            assert hasattr(extra, "reservation_id"), repr(extra)
+            run(svc.settle_query(extra, []))
+        assert run(fenced_store.fetchrow(
+            "SELECT COUNT(*) AS c FROM model_call_leases"))["c"] == 0
