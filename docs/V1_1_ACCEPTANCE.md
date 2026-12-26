@@ -265,6 +265,24 @@ JWT 密钥，模型配置取自更新后的 `.env`；镜像为本机由当前源
 - 预览 200 `application/pdf` 且 `%PDF-` 魔数正确；删除返回 DELETED、再取 404。
 - 仍未做：向真实供应商账单/usage 导出逐调用对账；以及流式/超时/工具多轮在真实模型下的账本核对。
 
+### 2.13 API/worker 非 root 运行与恢复脚本适配（2026-12-27）
+
+- `docker-compose.prod.yml` 新增一次性 `objects-init`（root，仅 `mkdir -p /data/objects && chown -R
+  10001:10001`），api/worker 以 `user: "10001:10001"` 运行（`HOME`/`TMPDIR` 指到 `/tmp`），并依赖
+  `objects-init` 成功完成；`restore.sh` 在对象卷恢复前也以 `--user 0:0` 仅修正属主。
+- 本机 production staging（真实 MySQL/Qdrant/Redis、临时随机密钥与 `.env` 真实模型凭据）实测：
+  - `compose ps -a`：objects-init **exited 0**、api healthy、worker running、其余服务正常；
+    `exec api id -u` 与 `exec worker id -u` 均为 **10001**；`/data/objects` 属主 `10001:10001`，
+    api 与 worker 都能在对象卷写/删探针文件。
+  - 管理员 bootstrap+登录 → 建 KB → 上传真实 PDF → confirm → worker 以 10001 完成入库
+    （**15.4 秒** INDEXED）。
+  - 以 10001 运行 `backup.sh` 成功（归档 **22,200 B**）；通过 API 删除该文档后运行 `restore.sh`：
+    **exit 0、32.3 秒**到 ready，日志含 `ensure object volume ownership for non-root api/worker
+    (uid 10001)`；恢复后管理员登录成功，文档列表为 `nonroot (INDEXED)`、`GET /documents/{id}` 200
+    INDEXED；api/worker 仍为 uid 10001，`/data/objects` 属主与可写性正常。
+- 边界：非 root 只覆盖 **API/worker**；MySQL/Redis/Qdrant/Web/Caddy 仍以各自镜像默认用户运行。
+  `alert_check` 若挂载宿主机备份目录（`backup.sh` 设 700），文档命令用 `--user 0:0` 只读读取（不写数据）。
+
 ## 3. 尚未完成、不能声称已通过的发布门禁
 
 1. **真实公网部署**：真实域名/DNS/证书签发、外部客户端串通、端口扫描、代理真实 IP 对抗测试、Caddy+Compose 整栈启动。当前只做了配置静态校验，未在真实 Linux 服务器上起生产栈。
@@ -280,7 +298,8 @@ JWT 密钥，模型配置取自更新后的 `.env`；镜像为本机由当前源
 4. **镜像发布**：GHCR 工作流只在 `v*` tag 上运行；v1.1 尚未发布 tag，生产模板中的 `v1.1.0` 镜像还不存在，需先用真实版本 tag 构建或按手册提供不可变镜像。
 5. **仍缺的功能**：管理员 Web UI（当前仅 API/CLI）、用户自助公开注册/邮箱验证/找回密码、内容审核；这些不冒充 v1.1 已完成。
 6. **生产运行加固待实测**：compose 已设 `mem_limit`/`cpus`/`pids_limit` 且 `docker inspect` 证实生效（§2.5），
-   但未做容量压测（50 账号/5 并发/20GB）；容器仍以 root 运行，未做非 root/只读根文件系统切换。
+   API/worker 已切到非 root uid 10001 并在 staging 验证上传/入库/备份/恢复（§2.13）；但未做容量压测
+   （50 账号/5 并发/20GB）；MySQL/Redis/Qdrant/Web/Caddy 仍为镜像默认用户，未做只读根文件系统。
 7. **WP-02 仍需如实说明的边界**：并发闸门是查询级（一次查询内的 LLM/Embedding/Rerank 都受该
    查询租约占位约束），worker 入库的 Embedding 调用不受此闸门限制（费用照常入账）；紧急停用只拦截
    新查询与新 worker 认领，已开始的查询/任务不会强制中断；并发租约按租期（默认

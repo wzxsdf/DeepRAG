@@ -222,9 +222,12 @@ docker compose --env-file .env.production -f docker-compose.prod.yml up -d api w
 
 ```bash
 docker compose --env-file .env.production -f docker-compose.prod.yml \
-  run --rm --no-deps -T -v /var/backups/deeprag:/backups:ro \
+  run --rm --no-deps -T --user 0:0 -v /var/backups/deeprag:/backups:ro \
   api python -m src.ops.alert_check
 ```
+
+`alert_check` 用 `--user 0:0` 只读挂载宿主机 `700` 的备份目录（不写数据）；API/worker 服务本身
+以非 root uid `10001` 运行。
 
 退出码：`0` 正常、`1` 有告警（打印文本；若 `OPS_ALERT_WEBHOOK_URL` 非空会 POST 通用 JSON）、
 `2` 告警已产生但 webhook 投递失败。Webhook payload 含 `text`、`alerts`、`metrics`，可按所用
@@ -239,7 +242,9 @@ worker 每轮轮询会把当前 unix 秒写入 `quota_counters` 的 `ops:worker:
 生产 Compose 还为每个容器设置了 `mem_limit` / `cpus` / `pids_limit` 默认值（MySQL 1g、
 Redis 256m、Qdrant 1g、API 1g、worker 2g、Web 128m、Caddy 128m；worker 的 2g 用于容下
 PDF 隔离解析子进程 `PDF_PARSE_MEMORY_MB=1024` 与父进程）。可按主机容量用 `API_MEMORY_LIMIT`、
-`WORKER_MEMORY_LIMIT` 等变量覆盖。容器仍以镜像默认用户运行，未切换到非 root。
+`WORKER_MEMORY_LIMIT` 等变量覆盖。API/worker 以 uid `10001` 非 root 运行（`objects-init` 一次性
+服务负责把命名卷 `/data/objects` chown 给该 uid；升级/恢复由 `restore.sh` 重新确保属主）；MySQL/
+Redis/Qdrant/Web/Caddy 仍以各自镜像默认用户运行。
 
 ## 7. 运维处置速查
 

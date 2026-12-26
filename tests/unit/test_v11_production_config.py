@@ -101,3 +101,9 @@ def test_production_compose_sets_resource_limits_and_only_caddy_publishes_ports(
             assert svc.get("ports")
         else:
             assert "ports" not in svc, f"{name} 不应发布宿主机端口"
+    # API/worker run as non-root uid 10001; a one-shot root init fixes the objects volume owner.
+    assert services["api"].get("user") == "10001:10001"
+    assert services["worker"].get("user") == "10001:10001"
+    assert services["objects-init"].get("user") == "0:0"
+    assert services["api"]["depends_on"]["objects-init"]["condition"] == "service_completed_successfully"
+    assert services["worker"]["depends_on"]["objects-init"]["condition"] == "service_completed_successfully"

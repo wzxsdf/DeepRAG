@@ -62,9 +62,26 @@ services:
       - qdrant_data:/qdrant/storage
     logging: *default-logging
 
+  # v1.1: API/worker 以非 root uid 10001 运行；命名卷首次创建或升级后由这个一次性
+  # 初始化服务修正 /data/objects 属主（仅 chown，不执行业务代码）。
+  objects-init:
+    image: ${DEEPRAG_API_IMAGE:?set DEEPRAG_API_IMAGE in .env.production}
+    user: "0:0"
+    restart: "no"
+    mem_limit: ${OBJECTS_INIT_MEMORY_LIMIT:-128m}
+    cpus: "${OBJECTS_INIT_CPUS:-0.5}"
+    pids_limit: 64
+    command: ["sh", "-lc", "mkdir -p /data/objects && chown -R 10001:10001 /data/objects"]
+    volumes:
+      - objects:/data/objects
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
   api:
     image: ${DEEPRAG_API_IMAGE:?set DEEPRAG_API_IMAGE in .env.production}
     restart: unless-stopped
+    user: "10001:10001"
     mem_limit: ${API_MEMORY_LIMIT:-1g}
     cpus: "${API_CPUS:-2.0}"
     pids_limit: 512
@@ -91,6 +108,8 @@ services:
       TRUST_PROXY_HEADERS: "true"
       SEED_DEMO: "false"
       PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      TMPDIR: /tmp
     volumes:
       - objects:/data/objects
     expose:
@@ -102,6 +121,8 @@ services:
       retries: 12
       start_period: 30s
     depends_on:
+      objects-init:
+        condition: service_completed_successfully
       mysql:
         condition: service_healthy
       redis:
@@ -115,6 +136,7 @@ services:
   worker:
     image: ${DEEPRAG_API_IMAGE:?set DEEPRAG_API_IMAGE in .env.production}
     restart: unless-stopped
+    user: "10001:10001"
     # worker 需要容下 PDF 隔离解析子进程（PDF_PARSE_MEMORY_MB=1024）+ 父进程。
     mem_limit: ${WORKER_MEMORY_LIMIT:-2g}
     cpus: "${WORKER_CPUS:-2.0}"
@@ -141,9 +163,13 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
       SEED_DEMO: "false"
       PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      TMPDIR: /tmp
     volumes:
       - objects:/data/objects
     depends_on:
+      objects-init:
+        condition: service_completed_successfully
       mysql:
         condition: service_healthy
       redis:

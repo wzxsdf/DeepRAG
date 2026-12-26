@@ -59,6 +59,10 @@ echo "[restore] MySQL"
 echo "[restore] Qdrant snapshot upload"
 "${COMPOSE[@]}" run --rm --no-deps -T api python -m src.ops.qdrant_backup restore < "$DATA/qdrant.snapshot"
 
+echo "[restore] ensure object volume ownership for non-root api/worker (uid 10001)"
+"${COMPOSE[@]}" run --rm --no-deps -T --user 0:0 api sh -lc \
+  'mkdir -p /data/objects && chown -R 10001:10001 /data/objects'
+
 echo "[restore] objects volume"
 "${COMPOSE[@]}" run --rm --no-deps -T api sh -lc 'rm -rf /data/objects/* && tar -C /data -xzf -' < "$DATA/objects.tar.gz"
 

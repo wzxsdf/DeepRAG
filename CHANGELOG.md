@@ -44,17 +44,19 @@
 
 - 前端依赖 `npm audit` 清零：更新 lock 到已修复版本，用 `overrides` 把
   `@tailwindcss/typography` 内嵌的 `postcss-selector-parser` 固定到 6.1.6。
-- 生产 compose 每个服务设置资源上限；容器仍以 root 运行（未做非 root 切换）。
+- 生产 compose 每个服务设置资源上限；API/worker 以非 root uid 10001 运行（`objects-init` 一次性
+  chown `/data/objects`，`restore.sh` 恢复前重新确保属主）；MySQL/Redis/Qdrant/Web/Caddy 仍为镜像默认用户。
 
 #### Verification
 
 - 自动化：全量单测 389 passed / 51 skipped；真实 MySQL 8.0.46/Qdrant 1.15.5/Redis 7 集成 51 passed；
   前端 lint/test/build 通过；CI 含 Linux/Windows 单测、集成、前端与镜像构建。
 - 本机 staging：生产 compose + Caddy 本地 TLS；三轮真实 `backup.sh`→改数据→`restore.sh`（含真实
-  Qdrant 快照与对象卷）；相邻版本镜像升级/回退、offsite hook、容器资源上限实测；本地
-  `docker-compose.full.yml` 路径回归（真实模型凭据 401，用假 provider 验证链路）。
-- **未完成/未验证**：真实公网域名/DNS/TLS 外部验收、真实模型端到端与费用对账（本机 `.env` 密钥 401）、
-  GPG 加密、真实 Linux/生产数据量恢复、容量压测、非 root 容器、管理员 Web UI、v1.1 镜像 tag/Release。
+  Qdrant 快照与对象卷）；相邻版本镜像升级/回退、offsite hook、容器资源上限实测；API/worker 非 root
+  上传/入库/备份/恢复；2026-12-27 更新凭据后，本地 `docker-compose.full.yml` 与生产 profile staging
+  均用真实 LLM/Embedding 跑通入库→问答引用→用量账本（6 行、2328 微元）。
+- **未完成/未验证**：真实公网域名/DNS/TLS 外部验收、供应商账单逐调用对账、GPG 加密、
+  真实 Linux/生产数据量恢复、容量压测（50 账号/5 并发/20GB）、管理员 Web UI、v1.1 镜像 tag/Release。
 
 #### 升级说明
 
