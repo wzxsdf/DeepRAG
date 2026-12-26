@@ -300,8 +300,14 @@ JWT 密钥，模型配置取自更新后的 `.env`；镜像为本机由当前源
 - 前端验证：`npm run lint` 0 errors（1 既有 warning）；`npm test` **12 passed**（新增
   `adminErrorMessage` 2 项）；`npm run build`（tsc -b + vite build）通过。管理员 API 的权限与行为
   已有真实 MySQL 集成测试覆盖。
+- **无头 Chrome 烟测（2026-12-27）**：在 local check 栈（真实后端 + `npm run dev` 的 Vite，5173 被既有
+  进程占用故用 5174）上，通过 Chrome DevTools Protocol 写入管理员 token 的 localStorage 后打开
+  `/admin`：页面渲染出 管理后台/运行状态/模型调用紧急开关/邀请码/最近审计/ops@rag.local/配额 等；
+  用 JS click 点击某用户行“配额”按钮后出现“用户配额：”、保存配额、重置本用户计数、月 token 数等
+  字段，无“加载失败”/“需要管理员权限”。页面最终 URL 为 `/admin`。非管理员访问的浏览器展示未
+  单独点验（后端 403 已有集成测试）。
 - 边界：页面文案硬编码中文（仅导航 `nav.admin` 有中英词条）；未做用量明细图表、注销确认弹窗
-  （仍走 API/CLI）；没有做无头浏览器的点击烟测。
+  （仍走 API/CLI）。
 
 ### 2.15 容量烟测（50 账号 + 6 并发查询，真实模型）与死锁修复（2026-12-27）
 
