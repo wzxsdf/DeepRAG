@@ -45,6 +45,16 @@ export interface AdminObservability {
   runtime?: Record<string, any>
 }
 
+export interface UserQuota {
+  user_id: string
+  monthly_queries?: number
+  monthly_tokens?: number
+  monthly_cost_micros?: number
+  global_monthly_cost_micros?: number
+  global_daily_cost_micros?: number
+  overrides?: Record<string, number | null>
+}
+
 export interface AuditEntry {
   id: number
   actor_user_id: string
@@ -69,6 +79,11 @@ export const adminApi = {
   setSwitch: (name: string, enabled: boolean, reason?: string) =>
     client.put<OpsSwitch>(`/admin/ops-switches/${name}`, { enabled, reason }).then((r) => r.data),
   audit: (limit = 30) => client.get<AuditEntry[]>("/admin/audit", { params: { limit } }).then((r) => r.data),
+  getQuota: (userId: string) => client.get<UserQuota>(`/admin/users/${userId}/quota`).then((r) => r.data),
+  putQuota: (userId: string, updates: Record<string, number | null>) =>
+    client.put<UserQuota>(`/admin/users/${userId}/quota`, updates).then((r) => r.data),
+  resetQuotaCounters: (userId: string) =>
+    client.post<UserQuota>(`/admin/users/${userId}/quota/reset`).then((r) => r.data),
 }
 
 export function adminErrorMessage(e: unknown): string {

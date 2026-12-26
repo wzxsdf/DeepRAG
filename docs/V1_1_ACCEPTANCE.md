@@ -289,6 +289,10 @@ JWT 密钥，模型配置取自更新后的 `.env`；镜像为本机由当前源
   “需要管理员权限”卡片，后端仍以 `require_admin` 403 为安全边界）：
   - 用户：搜索列表、启禁用、设/撤管理员（调用 `PATCH /admin/users/{id}`）；
   - 邀请码：创建（可选绑定邮箱/有效小时/次数，明文只展示一次并可复制）、列表、撤销；
+  - 用户配额：选中用户后查看当前月查询/token/费用与全站费用，编辑
+    `monthly_queries/monthly_tokens/monthly_cost_micros/max_documents/max_storage_bytes` 覆盖值
+    （留空保存=恢复默认，0=不启用），并可重置该用户配额计数（`GET/PUT /admin/users/{id}/quota`、
+    `POST /admin/users/{id}/quota/reset`）；
   - 运行状态：`/admin/observability` 的 alerts、全站日/月费用、最老任务、最近一小时失败、过期租约、
     worker 心跳、备份状态、HTTP 请求数；
   - 模型调用紧急开关：显示并切换 `model_calls`（写原因，调用 `PUT /admin/ops-switches/model_calls`）；
@@ -296,8 +300,8 @@ JWT 密钥，模型配置取自更新后的 `.env`；镜像为本机由当前源
 - 前端验证：`npm run lint` 0 errors（1 既有 warning）；`npm test` **12 passed**（新增
   `adminErrorMessage` 2 项）；`npm run build`（tsc -b + vite build）通过。管理员 API 的权限与行为
   已有真实 MySQL 集成测试覆盖。
-- 边界：页面文案硬编码中文（仅导航 `nav.admin` 有中英词条）；未做可视化配额编辑、用量明细图表、
-  注销确认弹窗（仍走 API/CLI）；没有做无头浏览器的点击烟测。
+- 边界：页面文案硬编码中文（仅导航 `nav.admin` 有中英词条）；未做用量明细图表、注销确认弹窗
+  （仍走 API/CLI）；没有做无头浏览器的点击烟测。
 
 ### 2.15 容量烟测（50 账号 + 6 并发查询，真实模型）与死锁修复（2026-12-27）
 
@@ -351,7 +355,7 @@ JWT 密钥，模型配置取自更新后的 `.env`；镜像为本机由当前源
    无法确认的实际用量按保守估算计；Embedding/Rerank 按文本估算、未取 API 实际 usage。
 4. **镜像发布**：GHCR 工作流只在 `v*` tag 上运行；v1.1 尚未发布 tag，生产模板中的 `v1.1.0` 镜像还不存在，需先用真实版本 tag 构建或按手册提供不可变镜像。
 5. **仍缺的功能**：用户自助公开注册/邮箱验证/找回密码、内容审核等 M2 能力。最小管理员 Web 页已提供
-   用户/邀请/运行状态/紧急开关/审计，配额编辑与完整管理操作仍走 API/CLI。
+   用户/邀请/配额查看与编辑/运行状态/紧急开关/审计；重置密码、注销用户、最近用量等仍走 API/CLI。
 6. **生产运行加固待实测**：compose 已设 `mem_limit`/`cpus`/`pids_limit` 且 `docker inspect` 证实生效（§2.5），
    API/worker 已切到非 root uid 10001 并在 staging 验证上传/入库/备份/恢复（§2.13）；已完成 50 注册账号 +
    6 并发查询的轻量烟测（§2.15），但未做完整 50 账号/5 并发/20GB 容量基准与长时稳定性；
