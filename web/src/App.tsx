@@ -12,6 +12,7 @@ const Chat = lazy(() => import("@/pages/Chat"))
 const KnowledgeBase = lazy(() => import("@/pages/KnowledgeBase"))
 const Monitor = lazy(() => import("@/pages/Monitor"))
 const Memory = lazy(() => import("@/pages/Memory"))
+const Admin = lazy(() => import("@/pages/Admin"))
 
 function PageFallback() {
   return (
@@ -39,6 +40,7 @@ export default function App() {
             <Route path="/kb" element={<KnowledgeBase />} />
             <Route path="/monitor" element={<Monitor />} />
             <Route path="/memory" element={<Memory />} />
+            <Route path="/admin" element={<Admin />} />
           </Route>
           <Route path="*" element={<Navigate to="/chat" replace />} />
         </Routes>

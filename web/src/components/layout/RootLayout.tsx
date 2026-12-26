@@ -5,7 +5,7 @@ import { getLang, setLang, t, useLang } from "@/lib/i18n"
 import { NavLink, Outlet, useLocation } from "react-router-dom"
 import { useEffect, useState } from "react"
 import { motion, AnimatePresence } from "framer-motion"
-import { MessageSquare, FolderOpen, Activity, LogOut, Sparkles, Brain, Menu, Plug, Languages } from "lucide-react"
+import { MessageSquare, FolderOpen, Activity, LogOut, Sparkles, Brain, Menu, Plug, Languages, Shield } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useAuthStore } from "@/store/authStore"
 import { useChatStore } from "@/store/chatStore"
@@ -76,6 +76,20 @@ export function RootLayout() {
               <n.icon className="h-4 w-4" /> {t(n.labelKey)}
             </NavLink>
           ))}
+          {user?.role === "admin" && (
+            <NavLink
+              to="/admin"
+              onClick={closeDrawer}
+              className={({ isActive }) =>
+                cn(
+                  "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+                  isActive ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                )
+              }
+            >
+              <Shield className="h-4 w-4" /> {t("nav.admin")}
+            </NavLink>
+          )}
         </nav>
         {/* 历史会话区: 占据剩余高度, 列表内部滚动; 移动端点击后关抽屉 */}
         <SidebarSessions onNavigate={closeDrawer} />

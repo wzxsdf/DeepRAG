@@ -5,6 +5,7 @@ export interface AuthUser {
   email: string
   name: string
   tenant_id: string
+  role?: string
 }
 
 export interface AuthResp {
