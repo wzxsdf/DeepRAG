@@ -2,7 +2,7 @@
 
 > 记录日期：2026-12-25
 > 代码基线：`main`（v1.0.1 之后的对公网硬化改动；尚未打 v1.1 tag）
-> 结论：**六个 P0 工作包已实现并通过本机自动化验证与本机生产 compose staging 演练（含真实备份恢复）；WP-02 已补齐查询级并发租约、全局日预算、紧急停用开关、重置计数与最近用量接口。M1 真实公网验收尚未通过，不能把本页当作正式发布验收。**
+> 结论：**六个 P0 工作包已实现并通过本机自动化验证与本机生产 compose staging 演练（含真实备份恢复、真实模型端到端与成本账本）；WP-02 已补齐查询级并发租约、全局日预算、紧急停用开关、重置计数与最近用量接口。M1 真实公网验收尚未通过，不能把本页当作正式发布验收。**
 
 ## 1. 已实现
 
@@ -195,16 +195,16 @@ LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真
   api / mysql / qdrant / redis / web / worker 正常启动，`GET http://127.0.0.1:8000/health/ready` 200；
   本地开放注册 `POST /api/v1/auth/register` 200（role=user），随后建私有 KB、presign → PUT → confirm →
   worker 入库 → 查询 → 预览 → 删除 全链通过。
-- 首次指向仓库 `.env` 中配置的真实模型服务时，EMBEDDING 与 LITELLM 都返回 401
+- 2026-12-25 首次指向仓库 `.env` 中配置的真实模型服务时，EMBEDDING 与 LITELLM 都返回 401
   `{"code":30014,"message":"Token is invalid."}`（密钥已失效，非代码问题）；worker 把任务置 FAILED
-  并带可读 `error_msg`，没有崩溃或静默成功。为避免把失效凭据误判成代码回归，又用一份临时 compose 覆盖
+ 并带可读 `error_msg`，没有崩溃或静默成功。为避免把失效凭据误判成代码回归，又用一份临时 compose 覆盖
   把 EMBEDDING/LITELLM 指向本机 OpenAI 兼容假服务（不提交、不产生外部费用）重跑：
   注册 200、role=user；创建私有 KB；presign 返回本机 `http://localhost:8000` 的 URL（本地开发预期）；
   confirm 后 PENDING → worker 入库 INDEXED；`POST /api/v1/query`（mode=kb）回答
   `The DeepRAG local regression token is COBALT-7421 [1].`，citations=1、grounded=true、
   source=kb_grounded；预览 200 `application/pdf` 且以 `%PDF-` 开头（1090 B）；删除 DELETED，再取 404。
-- 结论：本地开发路径（无生产模板/TLS/邀请码/预扣）仍可跑通；真实模型供应商的本地端到端仍因 `.env`
-  密钥失效未验证——需要替换为有效密钥后重跑，真实公网/模型验收见 §3。
+- 结论：本地开发路径（无生产模板/TLS/邀请码/预扣）可跑通。上述 401 的凭据问题已于 2026-12-27 更新
+  密钥后解决，真实模型端到端结果见 §2.11。
 
 ### 2.9 备份失败路径实测与恢复场景 runbook（2026-12-25）
 
@@ -231,6 +231,40 @@ LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真
   没有接 Prometheus 直方图或持久化时序库，告警逻辑当前不直接消费这些 `runtime` 计数（仍用数据库/文件
   指标）。这是最小可观测性补充，不替代实际监控系统。
 
+### 2.11 真实模型本地端到端回归（2026-12-27，密钥更新后）
+
+`.env` 于 2026-12-27 更新后，`EMBEDDING`（`BAAI/bge-m3`，返回 1024 维）与 `LITELLM`
+（`deepseek-ai/DeepSeek-V4.1-Flash`）的直接探活均 200。以 `docker-compose.full.yml` + 临时覆盖
+`SEED_DEMO=false`（不提交）启动本机全栈，按 README 本地路径用**真实模型服务**重跑：
+
+- 注册 200（role=user）→ 建私有 KB → presign/PUT/confirm（PENDING）→ **worker 真实入库
+  6.0 秒到 INDEXED** → `POST /api/v1/query`（mode=kb）**6.7 秒**回答
+  `The DeepRAG local regression token is COBALT-7421 [1].`，citations=1、grounded=true、
+  source=kb_grounded，citation preview 为入库原文片段。
+- 预览 200 `application/pdf`、以 `%PDF-` 开头、1090 B；删除返回 DELETED，再取 404。
+- 这是真实 LLM/Embedding 下的本地完整链路（开放注册、无邀请码/TLS/持久配额预扣），不是假 provider。
+  仍**未**覆盖：生产 profile 下的真实模型用量账本/费用对账（local 开发模式不启用持久配额），以及
+  供应商账单逐调用核对。
+
+### 2.12 生产 profile + 真实模型 staging 端到端（2026-12-27）
+
+用 `docker-compose.prod.yml` + 临时 `.env.production`（Caddy 本地 CA、域名 `rag.local`、随机 DB/Redis/Qdrant/
+JWT 密钥，模型配置取自更新后的 `.env`；镜像为本机由当前源码构建的 api/web）启动生产栈，经 Caddy HTTPS
+（`curl --resolve rag.local:443:127.0.0.1 -k`）完成：
+
+- `deeprag admin bootstrap` 管理员登录（role=admin）；管理员创建绑定邮箱的邀请码 → 好友邀请注册 200 →
+  普通用户访问 `/api/v1/admin/users` **403**。
+- 好友创建私有 KB → presign 返回 `https://rag.local/...`（非 localhost）→ PUT → confirm（PENDING）→
+  worker 用**真实 Embedding** 入库，**6.2 秒**到 INDEXED → `POST /api/v1/query`（mode=kb）**6.3 秒**
+  回答 `DeepRAG 生产 beta token 是 MAGENTA-9127 [1]。`，citations=1、grounded=true、source=kb_grounded。
+- `GET /api/v1/admin/usage?user_id=...` 返回 **6 行**真实账本：purpose 为 `embedding`/`fast`/`generate`/`rerank`，
+  模型为 `BAAI/bge-m3`、`deepseek-ai/DeepSeek-V4.1-Flash`、`BAAI/bge-reranker-v2-m3`；合计
+  prompt_tokens=648、completion_tokens=129、cost_micros=**2328**（¥0.002328），其中 4 行 `estimated=true`
+  （按设计 embedding/rerank 为文本估算，chat 优先用供应方 usage）。`/admin/observability` 的
+  `global_daily/monthly_cost_micros` 同为 2328；`runtime.http.requests_total=23`、`runtime.model.calls_total=3`。
+- 预览 200 `application/pdf` 且 `%PDF-` 魔数正确；删除返回 DELETED、再取 404。
+- 仍未做：向真实供应商账单/usage 导出逐调用对账；以及流式/超时/工具多轮在真实模型下的账本核对。
+
 ## 3. 尚未完成、不能声称已通过的发布门禁
 
 1. **真实公网部署**：真实域名/DNS/证书签发、外部客户端串通、端口扫描、代理真实 IP 对抗测试、Caddy+Compose 整栈启动。当前只做了配置静态校验，未在真实 Linux 服务器上起生产栈。
@@ -239,9 +273,10 @@ LLM/Embedding key 为占位值，因此本轮**未**验证真实模型问答/真
    “引用/原文/继续入库”的恢复验收，以及 GPG 加密与真实服务器上的升级回滚演练。生产 RPO/RTO 仍是目标，
    不是达成值。（§2.5 已在本机 staging 完成相邻版本的镜像升级/回退与 offsite hook；GPG、真实
    Linux/生产数据量与跨版本回退仍未实测。）
-3. **真实模型费用对账**：Collector/Cost 计算、并发、预扣和账本落库有自动化；尚未拿真实供应商账单/usage 做逐调用对账。流式 usage 合理性校验仍可能把无法确认的实际用量按保守估算计。Embedding 入库按文本估算、未取 API 实际 usage。
-   本机 `.env` 的 EMBEDDING/LITELLM 密钥当前均返回 401（Token is invalid），本地真实模型问答/入库回归
-   需先换有效凭据后重跑（§2.8 用假 provider 仅验证了本地链路接线）。
+3. **真实模型费用对账**：Collector/Cost 计算、并发、预扣和账本落库有自动化；真实模型本地端到端已通过
+   （§2.11），生产 profile 下的真实 `usage_ledger` 也已核对（§2.12：6 行、2328 微元，与 observability
+   日/月计数一致）。但仍未拿真实供应商账单/usage 导出做逐调用对账；流式 usage 合理性校验仍可能把
+   无法确认的实际用量按保守估算计；Embedding/Rerank 按文本估算、未取 API 实际 usage。
 4. **镜像发布**：GHCR 工作流只在 `v*` tag 上运行；v1.1 尚未发布 tag，生产模板中的 `v1.1.0` 镜像还不存在，需先用真实版本 tag 构建或按手册提供不可变镜像。
 5. **仍缺的功能**：管理员 Web UI（当前仅 API/CLI）、用户自助公开注册/邮箱验证/找回密码、内容审核；这些不冒充 v1.1 已完成。
 6. **生产运行加固待实测**：compose 已设 `mem_limit`/`cpus`/`pids_limit` 且 `docker inspect` 证实生效（§2.5），
