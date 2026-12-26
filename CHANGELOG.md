@@ -51,7 +51,7 @@
 
 #### Verification
 
-- 自动化：全量单测 389 passed / 52 skipped；真实 MySQL 8.0.46/Qdrant 1.15.5/Redis 7 集成 52 passed；
+- 自动化：全量单测 391 passed / 52 skipped；真实 MySQL 8.0.46/Qdrant 1.15.5/Redis 7 集成 52 passed；
   前端 lint/test/build 通过（12 tests）；CI 含 Linux/Windows 单测、集成、前端与镜像构建。
 - 本机 staging：生产 compose + Caddy 本地 TLS；三轮真实 `backup.sh`→改数据→`restore.sh`（含真实
   Qdrant 快照与对象卷）；相邻版本镜像升级/回退、offsite hook、容器资源上限实测；API/worker 非 root

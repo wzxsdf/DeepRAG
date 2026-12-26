@@ -20,7 +20,7 @@
 | 检查 | 结果 |
 |---|---|
 | `ruff check src apps tests` | 通过 |
-| `python -m pytest tests -q` | **389 passed, 52 skipped**（集成按 `DEEPRAG_IT` 门控） |
+| `python -m pytest tests -q` | **391 passed, 52 skipped**（集成按 `DEEPRAG_IT` 门控） |
 | `DEEPRAG_IT=1 pytest tests/integration -q` | **52 passed**（198.9s）；真实 MySQL 8.0.46、Qdrant 1.15.5、Redis 7。包含迁移 005/006 升级/并发、邀请码并发兑换、JWT 撤销、配额并发预扣/重启持久、存储配额释放、每用户 worker 认领上限、账号注销与停用任务回收、全局日预算、模型并发租约、紧急停用开关、管理员用量/重置、并发准入/结算死锁回归、完整上传入库 smoke（走真实 PDF 隔离子进程） |
 | 前端 `npm run lint / test / build` | 0 errors（1 既有 warning）、12 passed、构建通过 |
 | `docker compose ... config --quiet` | 本地全栈与生产模板均通过（生产模板用 `.env.production.example` 做静态解析） |
@@ -325,6 +325,17 @@ JWT 密钥，模型配置取自更新后的 `.env`；镜像为本机由当前源
 - 边界：这是 50 注册账号 + 6 并发查询的烟测，**不是**完整 50 账号/5 并发/20GB 容量基准；未测大文件
   并发、长时稳定性、20GB 存储与延迟 SLO。
 
+### 2.16 用量对账导出入口（2026-12-27）
+
+- 新增只读命令 `python -m src.ops.usage_report [--days N] [--format json|csv] [--user-id U]`：
+  按 `day / model / purpose` 汇总 `usage_ledger` 的 calls、prompt/completion tokens、cost_micros、
+  estimated_calls、estimated_ratio；JSON 输出附 totals，CSV 可直接与供应商账单/财务表对照。
+- 单测 `tests/unit/test_v11_usage_report.py` 覆盖查询过滤参数（days/user_id）、聚合字段和
+  estimated_ratio、CSV 表头/行格式、summarize 合计；对测试 MySQL 运行
+  `python -m src.ops.usage_report --days 30` 返回 `rows: []` 与全 0 totals 正常。
+- 运维手册补充调用方式（api 容器内只读执行）。边界：仍未取得供应商账单导出做逐调用核对；
+  该入口让核对可执行，但不等于已完成真实账单对账。
+
 ## 3. 尚未完成、不能声称已通过的发布门禁
 
 1. **真实公网部署**：真实域名/DNS/证书签发、外部客户端串通、端口扫描、代理真实 IP 对抗测试、Caddy+Compose 整栈启动。当前只做了配置静态校验，未在真实 Linux 服务器上起生产栈。
@@ -335,7 +346,8 @@ JWT 密钥，模型配置取自更新后的 `.env`；镜像为本机由当前源
    Linux/生产数据量与跨版本回退仍未实测。）
 3. **真实模型费用对账**：Collector/Cost 计算、并发、预扣和账本落库有自动化；真实模型本地端到端已通过
    （§2.11），生产 profile 下的真实 `usage_ledger` 也已核对（§2.12：6 行、2328 微元，与 observability
-   日/月计数一致）。但仍未拿真实供应商账单/usage 导出做逐调用对账；流式 usage 合理性校验仍可能把
+   日/月计数一致），并新增按天/模型/purpose 的只读导出（§2.16）。但仍未拿真实供应商账单/usage 导出
+   做逐调用对账；流式 usage 合理性校验仍可能把
    无法确认的实际用量按保守估算计；Embedding/Rerank 按文本估算、未取 API 实际 usage。
 4. **镜像发布**：GHCR 工作流只在 `v*` tag 上运行；v1.1 尚未发布 tag，生产模板中的 `v1.1.0` 镜像还不存在，需先用真实版本 tag 构建或按手册提供不可变镜像。
 5. **仍缺的功能**：用户自助公开注册/邮箱验证/找回密码、内容审核等 M2 能力。最小管理员 Web 页已提供

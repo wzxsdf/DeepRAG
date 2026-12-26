@@ -94,6 +94,9 @@ curl -s -X POST https://rag.example.com/api/v1/admin/invites \
   LLM（流式按供应方 usage 的合理性校验，异常时保守估算）与 Embedding/Rerank 估算结算。
   请求异常且没有采集到事件时保留预扣，避免超支；结算失败只告警，不回滚已经给出的答案。
 - 费用以“微元”为单位（`1_000_000 = ¥1`）。`USAGE_PRICE_TABLE_JSON` 的精确模型名或 `*` 兜底价生效；模型名不在表中时费用按 0 记录，因此请配置 `*` 并定期核对供应商账单。
+- 对账导出（只读）：`docker compose ... exec -T api python -m src.ops.usage_report --days 30`
+  （`--format csv` 可直接给财务/供应商账单对照，`--user-id` 可过滤用户）；按天/模型/purpose 输出
+  calls、tokens、cost_micros 与 estimated 比例。
 - 全站预算：`GLOBAL_MONTHLY_COST_BUDGET_MICROS` 与 `GLOBAL_DAILY_COST_BUDGET_MICROS`（0=不启用）
   同时生效；预扣与实际结算都计入日/月全局计数器，超限在调用模型前返回 429
   `global_daily_budget`/`global_budget`。observability 在日或月费用达到预算 80% 时告警。
